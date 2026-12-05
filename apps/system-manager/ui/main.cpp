@@ -1,5 +1,9 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QImage>
+#include <QPixmap>
+#include <QCryptographicHash>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QProcess>
@@ -144,6 +148,34 @@ private:
 int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);
     if(::geteuid()==0) return 2;
+    app.setApplicationName("GoreeCloud System Manager");
+    app.setOrganizationName("GoreeCloud");
+    app.setDesktopFileName("com.goreecloud.systemmanager");
+    QFile iconSource(":/brand/pulse-frame.svg");
+    if(!iconSource.open(QIODevice::ReadOnly) ||
+       QCryptographicHash::hash(iconSource.readAll(),QCryptographicHash::Sha256).toHex()!="3069fb4c7d7d70cf5e0c051a6ad295cf9de180af98290b8c72179e4a5f2e358c") {
+        qWarning("Official System Manager icon integrity failed"); return 1;
+    }
+    const QIcon icon(":/brand/pulse-frame.svg");
+    if(icon.isNull()) {qWarning("Official System Manager icon unavailable"); return 1;}
+    app.setWindowIcon(icon);
+    if(app.arguments().contains("--verify-icon") || app.arguments().contains("--self-test")){
+        for(int size:{16,32,48,128}){
+            const auto img=app.windowIcon().pixmap(size,size).toImage().convertToFormat(QImage::Format_ARGB32);
+            bool light=false,dark=false,transparent=false;
+            for(int y=0;y<img.height();y++) for(int x=0;x<img.width();x++){
+                const auto c=img.pixel(x,y);
+                if(qAlpha(c)>240 && qRed(c)>220 && qGreen(c)>220 && qBlue(c)>220) light=true;
+                if(qAlpha(c)>240 && qRed(c)<60 && qGreen(c)<60 && qBlue(c)<60) dark=true;
+                if(qAlpha(c)<20) transparent=true;
+            }
+            if(img.width()!=size || img.height()!=size || !light || !dark || !transparent){
+                qWarning("Official System Manager icon render failed at %d",size); return 1;
+            }
+        }
+        qInfo("Official Pulse Frame source and 16/32/48/128 px renders verified");
+        if(app.arguments().contains("--verify-icon")) return 0;
+    }
     QQuickStyle::setStyle("Basic");
     Bridge bridge;
     QQmlApplicationEngine engine;

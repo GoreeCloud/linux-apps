@@ -298,7 +298,9 @@ jobs:
           print("Duplicate inventory accounting, privacy and bounds passed")
           PY
       - name: Verify private preview staging integrity and rejection cases
-        run: python3 packaging/test-stage-local-preview.py
+        run: |
+          python3 packaging/test-stage-local-preview.py
+          python3 packaging/test-install-local-preview.py
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -320,10 +322,14 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/aqt-venv"
           "$RUNNER_TEMP/aqt-venv/bin/pip" install --disable-pip-version-check --no-cache-dir "aqtinstall==3.3.0"
           "$RUNNER_TEMP/aqt-venv/bin/aqt" install-qt linux desktop 6.12.0 linux_gcc_64 --outputdir "$RUNNER_TEMP/Qt"
+      - name: Obtain and verify approved Pulse Frame source
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30 --output "$RUNNER_TEMP/pulse-frame.svg" https://raw.githubusercontent.com/GoreeCloud/brand-assets/aa71881d307b204d62d0257a23db2f6b37e637bf/products/system-manager/app-icon.svg
+          echo "3069fb4c7d7d70cf5e0c051a6ad295cf9de180af98290b8c72179e4a5f2e358c  $RUNNER_TEMP/pulse-frame.svg" | sha256sum --check -
       - name: Compile native Qt Quick candidate
         working-directory: apps/system-manager
         run: |
-          cmake -S ui -B "$RUNNER_TEMP/system-ui" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.12.0/gcc_64" -DGC_SYSTEM_CLI="$PWD/target/release/gc-system" -DCMAKE_BUILD_TYPE=Release
+          cmake -S ui -B "$RUNNER_TEMP/system-ui" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.12.0/gcc_64" -DGC_SYSTEM_CLI="$PWD/target/release/gc-system" -DGC_SYSTEM_ICON="$RUNNER_TEMP/pulse-frame.svg" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/system-ui" --parallel 2
       - name: Offscreen native startup smoke
         env:
@@ -344,5 +350,6 @@ jobs:
         run: |
           timeout 35s "$RUNNER_TEMP/system-ui/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/interaction.log" 2>&1 || { cat "$RUNNER_TEMP/interaction.log"; exit 1; }
           cat "$RUNNER_TEMP/interaction.log"
+          grep -F 'Official Pulse Frame source and 16/32/48/128 px renders verified' "$RUNNER_TEMP/interaction.log"
           grep -F 'Desktop self-test passed' "$RUNNER_TEMP/interaction.log"
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/interaction.log"
