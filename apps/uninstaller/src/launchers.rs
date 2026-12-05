@@ -175,7 +175,22 @@ fn owners(raw: &str, packages: &[Package]) -> BTreeMap<String, BTreeSet<String>>
     result
 }
 
-fn ownership_query() -> Result<String, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum OwnershipError {
+    Timeout,
+    Unavailable,
+}
+
+fn ownership_with_retry(
+    mut query: impl FnMut() -> Result<String, OwnershipError>,
+) -> (Result<String, OwnershipError>, usize) {
+    match query() {
+        Err(OwnershipError::Timeout) => (query(), 2),
+        result => (result, 1),
+    }
+}
+
+fn ownership_query() -> Result<String, OwnershipError> {
     let mut child = Command::new("/usr/bin/timeout")
         .args([
             "--kill-after=1s",
@@ -194,19 +209,25 @@ fn ownership_query() -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "ownership query unavailable")?;
+        .map_err(|_| OwnershipError::Unavailable)?;
     let mut bytes = Vec::new();
     let read = child
         .stdout
         .take()
-        .ok_or("ownership output unavailable")?
+        .ok_or(OwnershipError::Unavailable)?
         .take(QUERY_LIMIT + 1)
         .read_to_end(&mut bytes);
-    let status = child.wait().map_err(|_| "ownership query failed")?;
-    if read.is_err() || !status.success() || bytes.len() as u64 > QUERY_LIMIT {
-        return Err("ownership query failed or exceeded limit".into());
+    let status = child.wait().map_err(|_| OwnershipError::Unavailable)?;
+    if read.is_err() || bytes.len() as u64 > QUERY_LIMIT {
+        return Err(OwnershipError::Unavailable);
     }
-    String::from_utf8(bytes).map_err(|_| "ownership output not UTF-8".into())
+    if status.code() == Some(124) {
+        return Err(OwnershipError::Timeout);
+    }
+    if !status.success() {
+        return Err(OwnershipError::Unavailable);
+    }
+    String::from_utf8(bytes).map_err(|_| OwnershipError::Unavailable)
 }
 
 pub fn inspect() -> Result<String, String> {
@@ -216,7 +237,12 @@ pub fn inspect() -> Result<String, String> {
         }
     }
     let before = inventory()?;
-    let association = owners(&ownership_query()?, &before);
+    let (ownership, attempts) = ownership_with_retry(ownership_query);
+    let (ownership_state, association) = match ownership {
+        Ok(raw) => ("observed", owners(&raw, &before)),
+        Err(OwnershipError::Timeout) => ("timed_out", BTreeMap::new()),
+        Err(OwnershipError::Unavailable) => ("unavailable", BTreeMap::new()),
+    };
     let mut rows = Vec::new();
     let mut skipped = 0;
     let mut matched = 0;
@@ -267,12 +293,30 @@ pub fn inspect() -> Result<String, String> {
         return Err("package inventory changed during launcher inspection".into());
     }
     rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    Ok(format!("{{\"schema_version\":1,\"kind\":\"system_launcher_evidence\",\"complete_for_all_launchers\":false,\"launch_allowed\":false,\"execution_allowed\":false,\"user_directories_scanned\":false,\"row_count\":{},\"matched_count\":{},\"visible_candidates\":{},\"skipped_count\":{},\"rows\":[{}]}}",rows.len(),matched,visible_candidates,skipped,rows.into_iter().map(|r|r.2).collect::<Vec<_>>().join(",")))
+    Ok(format!("{{\"schema_version\":1,\"kind\":\"system_launcher_evidence\",\"complete_for_all_launchers\":false,\"launch_allowed\":false,\"execution_allowed\":false,\"user_directories_scanned\":false,\"ownership_state\":{},\"ownership_attempts\":{},\"row_count\":{},\"matched_count\":{},\"visible_candidates\":{},\"skipped_count\":{},\"rows\":[{}]}}",json_string(ownership_state),attempts,rows.len(),matched,visible_candidates,skipped,rows.into_iter().map(|r|r.2).collect::<Vec<_>>().join(",")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retries_timeout_once_and_never_other_failures() {
+        let mut calls = 0;
+        let (result, attempts) = ownership_with_retry(|| {
+            calls += 1;
+            if calls == 1 {
+                Err(OwnershipError::Timeout)
+            } else {
+                Ok("record".into())
+            }
+        });
+        assert_eq!(result, Ok("record".into()));
+        assert_eq!((calls, attempts), (2, 2));
+        let (result, attempts) = ownership_with_retry(|| Err(OwnershipError::Timeout));
+        assert_eq!((result, attempts), (Err(OwnershipError::Timeout), 2));
+        let (result, attempts) = ownership_with_retry(|| Err(OwnershipError::Unavailable));
+        assert_eq!((result, attempts), (Err(OwnershipError::Unavailable), 1));
+    }
     #[test]
     fn main_section_only_and_ignored_execution() {
         let a=parse("[Desktop Entry]\nType=Application\nName=Demo\nIcon=demo\nCategories=Utility;System;\nExec=evil\n[Desktop Action Test]\nName=Other\n").unwrap();

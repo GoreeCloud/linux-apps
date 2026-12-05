@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.10. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.11. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -69,3 +69,7 @@ After reviewing the exact commit and passing local build and CI qualification, u
 ## Installed launch-path qualification
 
 The native backend resolves the actual Linux running image via /proc/self/exe; only its exact regular sibling CLI is accepted, not a CLI symlink or PATH lookup. An invocation alias can no longer redirect sibling resolution. Qualification runs through an alias with both GUI and CLI symlinks, and deployment checks the installed entrypoint after promotion with rollback on failure. Native rounded controls reuse the checked-in GoreeCloud UI semantic and radius tokens. No execution authorization.
+
+## Launcher resilience
+
+Ownership queries retry once only on GNU timeout exit 124 (8-second deadline plus 1-second kill grace per attempt). Other failures do not retry. Trusted system desktop metadata remains visible with ownership_state timed_out or unavailable, zero matches and null package IDs; no unsafe-directory fallback, launch, or package navigation without an observed matching inventory identity. A complete qualification still requires observed ownership. The Applications dialog exposes Retry and explicit degraded-state explanations.

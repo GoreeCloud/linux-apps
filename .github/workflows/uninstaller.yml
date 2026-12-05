@@ -129,6 +129,8 @@ jobs:
               assert r["kind"]=="system_launcher_evidence" and r["row_count"]==len(r["rows"])
               assert not r["launch_allowed"] and not r["execution_allowed"] and not r["user_directories_scanned"]
               assert all(not x["launch_allowed"] for x in r["rows"])
+              assert r["ownership_state"]=="observed" and 1<=r["ownership_attempts"]<=2
+              assert r["matched_count"]==sum(x["ownership_record_matched"] for x in r["rows"])
               assert before==open("/var/lib/dpkg/status","rb").read()
               print("Launcher evidence contract passed")
           else:

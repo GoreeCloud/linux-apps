@@ -76,15 +76,20 @@ public:
                 serviceEvidence=o.toVariantMap();
             } else if(expected=="system_launcher_evidence") {
                 if(o.value("execution_allowed")!=QJsonValue(false) || o.value("launch_allowed")!=QJsonValue(false) || o.value("complete_for_all_launchers")!=QJsonValue(false) || o.value("user_directories_scanned")!=QJsonValue(false) || !o.value("rows").isArray() || o.value("row_count").toInt(-1)!=o.value("rows").toArray().size()) { fail(); return; }
+                const auto ownership=o.value("ownership_state").toString();
+                const int attempts=o.value("ownership_attempts").toInt(-1);
+                if(!QStringList{"observed","timed_out","unavailable"}.contains(ownership) || attempts<1 || attempts>2 || (ownership=="timed_out" && attempts!=2)) { fail(); return; }
+                int matched=0;
                 for(const auto &row:o.value("rows").toArray()) {
                     auto r=row.toObject();
                     if(r.value("launch_allowed")!=QJsonValue(false) || !r.value("desktop_id").isString() || !r.value("name").isString() || !r.value("categories").isArray()) { fail(); return; }
                     if(r.value("ownership_record_matched")==QJsonValue(true)) {
-                        bool found=false;
-                        for(const auto &p:inventory) if(p.toMap().value("id").toString()==r.value("package_id").toString() && p.toMap().value("source").toString()=="dpkg") { found=true; break; }
-                        if(!found) { fail(); return; }
-                    }
+                        static const QRegularExpression identity(QStringLiteral("\\A[a-z0-9][a-z0-9+.-]{1,254}:[a-z0-9][a-z0-9-]{0,63}\\z"));
+                        if(ownership!="observed" || !r.value("package_id").isString() || !identity.match(r.value("package_id").toString()).hasMatch()) { fail(); return; }
+                        ++matched;
+                    } else if(r.value("ownership_record_matched")!=QJsonValue(false) || !r.value("package_id").isNull()) { fail(); return; }
                 }
+                if(o.value("matched_count").toInt(-1)!=matched) { fail(); return; }
                 launcherEvidence=o.toVariantMap();
             } else if(expected=="package_dependency_evidence") {
                 if(o.value("target").toObject().value("id").toString()!=target || o.value("execution_allowed")!=QJsonValue(false) || o.value("solver_verified")!=QJsonValue(false) || o.value("architecture_and_version_resolution")!=QJsonValue(false) || o.value("orphan_detection_supported")!=QJsonValue(false) || !o.value("direct").isArray() || !o.value("reverse").isArray() || o.value("direct_count").toInt(-1)!=o.value("direct").toArray().size() || o.value("reverse_count").toInt(-1)!=o.value("reverse").toArray().size()) { fail(); return; }
@@ -325,7 +330,7 @@ int main(int argc,char **argv) {
                 if(expectRefusal) {
                     if(backend.error().isEmpty() || !apps.isEmpty() || root->property("launcherCount").toInt()!=0) { qWarning("Expected unsafe launcher refusal"); app.exit(1); return; }
                     qInfo("Unsafe launcher environment refusal passed");
-                } else if(!backend.error().isEmpty() || apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1) { qWarning("Launcher evidence qualification failed: error=%d rows=%d matched=%d ui=%d",!backend.error().isEmpty(),apps.value("row_count").toInt(),apps.value("matched_count").toInt(),root->property("launcherCount").toInt()); app.exit(1); return; }
+                } else if(!backend.error().isEmpty() || apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1 || apps.value("ownership_state").toString()!="observed") { qWarning("Launcher evidence qualification failed: %s; rows=%d matched=%d ui=%d ownership=%s attempts=%d",qPrintable(backend.error()),apps.value("row_count").toInt(),apps.value("matched_count").toInt(),root->property("launcherCount").toInt(),qPrintable(apps.value("ownership_state").toString()),apps.value("ownership_attempts").toInt()); app.exit(1); return; }
                 if(!root->property("applicationDialogVisible").toBool()) { qWarning("Application dialog not visible"); app.exit(1); return; }
                 if(!expectRefusal) {
                     const int visible=root->property("filteredLauncherCount").toInt();

@@ -221,7 +221,17 @@ ApplicationWindow {
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: "System desktop-entry evidence only. No application will be launched. User and other package sources are not scanned." }
             GcTextField { Layout.fillWidth: true; placeholderText: "Search name, package or category"; text: window.launcherQuery; onTextEdited: window.launcherQuery=text; Accessible.name: "Search system applications" }
             GcCheckBox { text: "Include hidden and desktop-restricted entries"; checked: window.showAllLaunchers; onToggled: window.showAllLaunchers=checked }
-            Label { Layout.fillWidth: true; color: window.muted; text: backend.busy ? "Reading system launcher records…" : (backend.error || window.filteredLaunchers.length+" of "+window.launcherCount+" recorded launchers") }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: backend.busy ? "Reading system launcher records…" : (backend.error || window.filteredLaunchers.length+" of "+window.launcherCount+" recorded launchers") }
+                GcButton { text: "Retry"; enabled: !backend.busy; onClicked: backend.inspectLaunchers(); Accessible.name: "Retry application inspection" }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                visible: !backend.busy && !!backend.launchers.kind && backend.launchers.ownership_state!=="observed"
+                color: window.theme.warning
+                text: backend.launchers.ownership_state==="timed_out" ? "Ownership lookup timed out twice. Application names are available; package navigation is disabled." : "Ownership records unavailable. Application names are available; package navigation is disabled."
+            }
             ListView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
                 model: window.filteredLaunchers
@@ -229,13 +239,13 @@ ApplicationWindow {
                 delegate: ItemDelegate {
                     required property var modelData
                     width: ListView.view.width; height: 66
-                    enabled: !backend.busy && modelData.ownership_record_matched
+                    enabled: !backend.busy && modelData.ownership_record_matched && backend.rows.some(p=>p.source==="dpkg" && p.id===modelData.package_id)
                     Accessible.name: modelData.name+", "+(modelData.package_id || "ownership uncertain")
                     onClicked: { appDialog.close(); window.choose(modelData.package_id) }
                     contentItem: ColumnLayout {
                         spacing: 2
                         Label { Layout.fillWidth: true; text: modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink; font.weight: Font.DemiBold }
-                        Label { Layout.fillWidth: true; text: (modelData.package_id || "Ownership uncertain")+" · "+modelData.categories.join(", "); textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
+                        Label { Layout.fillWidth: true; text: (modelData.package_id ? modelData.package_id+(backend.rows.some(p=>p.source==="dpkg" && p.id===modelData.package_id) ? "" : " · Refresh package inventory") : "Ownership uncertain")+" · "+modelData.categories.join(", "); textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
                         Label { Layout.fillWidth: true; text: modelData.icon_theme_name ? "Icon: "+modelData.icon_theme_name : "No safe theme icon name"; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
                     }
                 }
