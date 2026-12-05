@@ -54,7 +54,7 @@ fn mem_field(input: &str, key: &str) -> Option<u64> {
     }
     Some(bytes)
 }
-fn pressure(input: &str, category: &str) -> Option<f64> {
+pub(crate) fn pressure(input: &str, category: &str) -> Option<f64> {
     let mut lines = input
         .lines()
         .filter(|l| l.split_whitespace().next() == Some(category));
@@ -327,6 +327,53 @@ pub fn observe(command: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Read-only details for a currently visible same-UID process. No arguments or paths.
+pub fn inspect(pid: u32) -> Option<String> {
+    if pid == 0 || !cfg!(target_os = "linux") {
+        return None;
+    }
+    let uid = super::scan::uid().ok()?;
+    let path = format!("/proc/{pid}");
+    let a = process(pid, uid)?;
+    let stat = bounded_read(&format!("{path}/stat")).ok()?;
+    let (parent, start, _, name) = proc_stat(&stat, pid)?;
+    if a.start != start || a.name != name {
+        return None;
+    }
+    let (_, tail) = stat.rsplit_once(") ")?;
+    let state = tail.split_whitespace().next()?;
+    let state = match state {
+        "R" => "running",
+        "S" => "sleeping",
+        "D" => "uninterruptible_sleep",
+        "Z" => "zombie",
+        "T" | "t" => "stopped",
+        "I" => "idle",
+        _ => "unknown",
+    };
+    let status = bounded_read(&format!("{path}/status")).ok()?;
+    if real_uid(&status) != Some(uid) {
+        return None;
+    }
+    let numeric = |key: &str| {
+        let mut rows = status.lines().filter_map(|line| line.strip_prefix(key));
+        let v = rows.next()?.trim().parse::<u64>().ok()?;
+        if rows.next().is_some() {
+            return None;
+        }
+        Some(v)
+    };
+    let threads = numeric("Threads:").filter(|v| *v > 0);
+    let rss = mem_field(&status, "VmRSS");
+    let swap = mem_field(&status, "VmSwap");
+    let b = process(pid, uid)?;
+    if b.start != start || b.name != name || b.parent != parent {
+        return None;
+    }
+    let num = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "null".into());
+    Some(format!("{{\"schema_version\":1,\"kind\":\"process_inspect\",\"pid\":{pid},\"ppid\":{parent},\"start_ticks\":{start},\"name\":{},\"state\":\"{state}\",\"threads\":{},\"rss_bytes\":{},\"swap_bytes\":{},\"operations_supported\":false}}",quote(&name),num(threads),num(rss),num(swap)))
 }
 
 #[cfg(test)]

@@ -69,9 +69,20 @@ public:
         else if(requested=="Storage"){args={"storage","list"}; expectedKind="block_devices";}
         else if(requested=="Hardware"){args={"hardware","status"}; expectedKind="hardware_status";}
         else if(requested=="Network"){args={"network","status"}; expectedKind="network_status";}
+        else if(requested=="Diagnostics"){args={"diagnose"}; expectedKind="diagnostics";}
         else return;
         args.append("--json");
         launch(requested,args);
+    }
+    Q_INVOKABLE void inspectProcess(const QString &pid) {
+        if(active || pid.isEmpty() || pid.size()>10) return;
+        for(const auto ch:pid) if(ch<'0'||ch>'9') return;
+        bool ok=false;
+        const auto value=pid.toUInt(&ok);
+        if(!ok || value==0) return;
+        values.clear();
+        expectedKind="process_inspect";
+        launch("Inspector",{"process","inspect",QString::number(value),"--json"});
     }
     Q_INVOKABLE void scanFolder(const QUrl &url) {
         if(active || !url.isLocalFile() || !url.host().isEmpty()) return;
@@ -134,7 +145,7 @@ int main(int argc,char **argv) {
         QFile file(fixture.filePath("sample"));
         if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
         file.close();
-        QStringList pages={"Overview","CPU","Processes","Memory","Storage","Analysis","Cleaner","Hardware","Network"};
+        QStringList pages={"Overview","CPU","Processes","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Diagnostics"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -172,14 +183,24 @@ int main(int argc,char **argv) {
             if(pages.at(step)=="Network" && (!bridge.data().contains("rows") || bridge.data().value("sample_ms").toInt()<300)) {
                 qWarning("Desktop qualification failed: network schema"); app.exit(1); return;
             }
+            if(pages.at(step)=="Inspector" &&
+               (bridge.data().value("pid").toLongLong()!=QCoreApplication::applicationPid() ||
+                bridge.data().value("operations_supported").toBool() || bridge.data().value("threads").toLongLong()<1)) {
+                qWarning("Desktop qualification failed: own-process inspection"); app.exit(1); return;
+            }
+            if(pages.at(step)=="Diagnostics" &&
+               (bridge.data().value("rows").toList().size()!=5 || bridge.data().value("history_available").toBool())) {
+                qWarning("Desktop qualification failed: diagnostic schema"); app.exit(1); return;
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: nine views, process filter, synthetic scan, isolated cleaner preview and hardware/network schemas"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: eleven views, process filter/inspection, synthetic scan, isolated cleaner preview, hardware/network and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
             if(!QMetaObject::invokeMethod(root,"navigate",Q_ARG(QVariant,QVariant(pages.at(step))))) {
                 app.exit(1);return;
             }
+            if(pages.at(step)=="Inspector") bridge.inspectProcess(QString::number(QCoreApplication::applicationPid()));
             if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()));
             if(pages.at(step)=="Cleaner") {
                 // Self-test only: route the explicit preview into the disposable fixture.
