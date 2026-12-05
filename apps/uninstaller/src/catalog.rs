@@ -233,12 +233,15 @@ fn pacman_rows(output: &str) -> Result<Vec<Entry>, &'static str> {
             Some((e, v)) => (e.parse::<u32>().is_ok_and(|n| n.to_string() == e), v),
             None => (true, version),
         };
-        if !token(name, 255)
-            || !epoch_ok
-            || !version_token(release)
-            || !release.contains('-')
-            || version.len() > 255
-        {
+        let valid_version = release.rsplit_once('-').is_some_and(|(pkgver, pkgrel)| {
+            version_token(pkgver)
+                && !pkgver.contains('-')
+                && !pkgrel.is_empty()
+                && pkgrel
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if !token(name, 255) || !epoch_ok || !valid_version || version.len() > 255 {
             return Err("invalid Pacman identity");
         }
         rows.push(Entry {
@@ -582,6 +585,32 @@ mod tests {
             "\n",
         ] {
             assert!(pacman_rows(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn observed_synthetic_package_queries_preserve_identity() {
+        // Actual nonroot Ubuntu RPM 4.18.2 and Pacman 6.0.2
+        // package-file and private populated database query outputs.
+        let rpm = rpm_rows("gc-synthetic\tnoarch\t2\t1.2.3\t4\n").unwrap();
+        assert_eq!(rpm[0].id, "rpm:system:gc-synthetic:noarch:2:1.2.3:4");
+        assert_eq!(rpm[0].version, "2:1.2.3-4");
+        let pac = pacman_rows("gc-synthetic 2:1.2.3-4\n").unwrap();
+        assert_eq!(pac[0].id, "pacman:system:gc-synthetic");
+        assert_eq!(pac[0].version, rpm[0].version);
+        assert_eq!(pac[0].arch, "Unknown");
+        assert!(pacman_rows("gc-synthetic 1.2.3-4.1\n").is_ok());
+    }
+
+    #[test]
+    fn pacman_requires_nonempty_version_and_numeric_release() {
+        for version in [
+            "-", "-1", "1-", "1-abc", "1-1.", "1-.1", "1-1..2", "1-2-3", "1:1-", "1:1-2^3",
+        ] {
+            assert!(
+                pacman_rows(&format!("sample {version}\n")).is_err(),
+                "{version}"
+            );
         }
     }
 }
