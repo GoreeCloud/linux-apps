@@ -353,3 +353,16 @@ jobs:
           grep -F 'Official Pulse Frame source and 16/32/48/128 px renders verified' "$RUNNER_TEMP/interaction.log"
           grep -F 'Desktop self-test passed' "$RUNNER_TEMP/interaction.log"
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/interaction.log"
+      - name: Installed command symlink and pinned adjacent CLI regression
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/system-ui-alias"
+          ln -s "$RUNNER_TEMP/system-ui/goreecloud-system-manager" "$RUNNER_TEMP/system-ui-alias/goreecloud-system-manager"
+          ln -s /nonexistent "$RUNNER_TEMP/system-ui-alias/gc-system"
+          timeout 40s "$RUNNER_TEMP/system-ui-alias/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/alias.log" 2>&1 || { cat "$RUNNER_TEMP/alias.log"; exit 1; }
+          cat "$RUNNER_TEMP/alias.log"
+          grep -F 'Official Pulse Frame source and 16/32/48/128 px renders verified' "$RUNNER_TEMP/alias.log"
+          grep -F 'Desktop self-test passed' "$RUNNER_TEMP/alias.log"
+          ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop|Cannot create delegate|destroyed during incubation' "$RUNNER_TEMP/alias.log"

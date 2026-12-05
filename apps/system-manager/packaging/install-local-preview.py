@@ -160,11 +160,16 @@ def select(root,name,desktop_dir,bin_dir):
 def qualify(bundle):
     # Only operator-reviewed build, pinned manifest, no shell.
     env=dict(os.environ,QT_QPA_PLATFORM="offscreen",QT_QUICK_BACKEND="software")
-    p=subprocess.run([str(bundle/FILES[0]),"--self-test"],env=env,timeout=40,capture_output=True,text=True)
-    log=p.stdout+p.stderr
-    if p.returncode or "Official Pulse Frame source and 16/32/48/128 px renders verified" not in log or "Desktop self-test passed" not in log or re.search(r"TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop|QQmlApplicationEngine failed|Cannot create delegate|destroyed during incubation",log,re.I):
-        raise ValueError("native qualification failed")
-    print("Native icon and sixteen-view qualification passed",file=sys.stderr)
+    with tempfile.TemporaryDirectory(prefix="gc-system-alias-") as tmp:
+        alias=Path(tmp)/FILES[0]
+        alias.symlink_to(bundle/FILES[0])
+        (Path(tmp)/FILES[1]).symlink_to("/nonexistent")
+        for executable in (bundle/FILES[0],alias):
+            p=subprocess.run([str(executable),"--self-test"],env=env,timeout=40,capture_output=True,text=True)
+            log=p.stdout+p.stderr
+            if p.returncode or "Official Pulse Frame source and 16/32/48/128 px renders verified" not in log or "Desktop self-test passed" not in log or re.search(r"TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop|QQmlApplicationEngine failed|Cannot create delegate|destroyed during incubation",log,re.I):
+                raise ValueError("native direct/alias qualification failed")
+    print("Native icon and sixteen-view qualification passed through direct and isolated alias paths",file=sys.stderr)
 
 def activate(root,args):
     bundle=version_dir(root,args.version)
