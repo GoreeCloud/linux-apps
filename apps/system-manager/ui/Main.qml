@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 ApplicationWindow {
     id: window
@@ -22,6 +23,25 @@ ApplicationWindow {
     readonly property color selection: darkMode ? "#19525B" : "#C4F2F4"
     readonly property color selectedInk: darkMode ? "#D7FAFF" : "#064D58"
     property string destination: "Overview"
+    property bool paused: false
+    property string processQuery: ""
+    property int processSort: 0
+    property var cpuHistory: []
+    readonly property var filteredRows: {
+        let rows = (sample.rows || []).slice()
+        if (destination !== "Processes") return rows
+        const needle = processQuery.trim().toLowerCase()
+        if (needle.length) rows = rows.filter(r => (String(r.name).toLowerCase().includes(needle) || String(r.pid).includes(needle)))
+        const key = processSort === 1 ? "cpu_percent" : processSort === 2 ? "pid" : "rss_bytes"
+        rows.sort((a,b) => {
+            if (key === "pid") return a.pid-b.pid
+            const av = available(a[key]) ? a[key] : -1
+            const bv = available(b[key]) ? b[key] : -1
+            return bv-av || a.pid-b.pid
+        })
+        return rows
+    }
+    readonly property int visibleProcessCount: destination === "Processes" ? filteredRows.length : 0
     readonly property var sample: telemetry.page === destination ? telemetry.data : ({})
     color: canvas
     palette.window: canvas
@@ -34,9 +54,32 @@ ApplicationWindow {
     function available(value) { return value !== undefined && value !== null && typeof value === "number" && isFinite(value) }
     function pct(value) { return available(value) ? value.toFixed(1) + "%" : "Unavailable" }
     function bytes(value) { return available(value) ? (value / 1073741824).toFixed(2) + " GiB" : "Unavailable" }
-    function navigate(name) { destination = name; telemetry.refresh(name) }
+    function navigate(name) {
+        destination = name
+        if (name !== "Analysis") telemetry.refresh(name)
+    }
     Component.onCompleted: telemetry.refresh(destination)
-    Timer { interval: 2200; repeat: true; running: window.visible; onTriggered: if (!telemetry.busy) telemetry.refresh(window.destination) }
+    Timer {
+        interval: 2200
+        repeat: true
+        running: window.visible && !window.paused && window.destination !== "Analysis"
+        onTriggered: if (!telemetry.busy) telemetry.refresh(window.destination)
+    }
+    Connections {
+        target: telemetry
+        function onChanged() {
+            if (!telemetry.busy && telemetry.page === "Overview" && window.destination === "Overview") {
+                const points = window.cpuHistory.slice(-59)
+                points.push(window.available(window.sample.cpu_percent) ? window.sample.cpu_percent : null)
+                window.cpuHistory = points
+            }
+        }
+    }
+    FolderDialog {
+        id: folderPicker
+        title: "Choose an owned folder to analyze"
+        onAccepted: telemetry.scanFolder(selectedFolder)
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -52,7 +95,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "CPU", "Memory", "Storage"]
+                    model: ["Overview", "Processes", "CPU", "Memory", "Storage", "Analysis"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -85,8 +128,14 @@ ApplicationWindow {
                     Label { text: window.destination; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
                     Label { text: "Live, local-only observations"; color: window.soft }
                 }
-                Label { text: telemetry.busy ? "Sampling…" : "Read-only"; color: window.soft }
-                Button { text: "Refresh"; enabled: !telemetry.busy; onClicked: telemetry.refresh(window.destination); Accessible.name: "Refresh observations" }
+                Label { text: telemetry.busy ? "Sampling…" : window.paused ? "Paused" : "Read-only"; color: window.soft }
+                Button {
+                    visible: window.destination !== "Analysis"
+                    text: window.paused ? "Resume" : "Pause"
+                    onClicked: window.paused = !window.paused
+                    Accessible.name: window.paused ? "Resume automatic refresh" : "Pause automatic refresh"
+                }
+                Button { visible: window.destination !== "Analysis"; text: "Refresh"; enabled: !telemetry.busy; onClicked: telemetry.refresh(window.destination); Accessible.name: "Refresh observations" }
             }
             Label { visible: telemetry.error.length > 0; text: telemetry.error; color: window.ink; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Label { visible: window.sample.partial === true; text: "Partial result — enumeration limit or unavailable entries"; color: window.soft; Layout.fillWidth: true }
@@ -94,7 +143,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : tablePage
             }
         }
     }
@@ -117,8 +166,49 @@ ApplicationWindow {
     Component {
         id: overview
         ColumnLayout {
-            spacing: 24
+            spacing: 12
             Metric { Layout.fillWidth: true; label: "CPU utilization"; value: window.pct(window.sample.cpu_percent); fraction: window.available(window.sample.cpu_percent) ? window.sample.cpu_percent/100 : -1 }
+            Canvas {
+                id: historyGraph
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 66
+                Layout.maximumHeight: 120
+                Accessible.role: Accessible.Chart
+                Accessible.name: "Recent CPU utilization samples, up to 60"
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                Connections {
+                    target: window
+                    function onCpuHistoryChanged() { historyGraph.requestPaint() }
+                    function onDarkModeChanged() { historyGraph.requestPaint() }
+                }
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0,0,width,height)
+                    ctx.strokeStyle = window.line
+                    ctx.lineWidth = 1
+                    for (let n=0;n<=4;n++) {
+                        const y = 1+(height-2)*n/4
+                        ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(width,y); ctx.stroke()
+                    }
+                    ctx.strokeStyle = window.accent
+                    ctx.lineWidth = 2
+                    const points = window.cpuHistory
+                    let connected = false
+                    ctx.beginPath()
+                    for (let i=0;i<points.length;i++) {
+                        const p = points[i]
+                        if (!window.available(p)) { connected=false; continue }
+                        const x = width*(60-points.length+i)/59
+                        const y = 2+(height-4)*(1-p/100)
+                        if (!connected) ctx.moveTo(x,y); else ctx.lineTo(x,y)
+                        connected=true
+                    }
+                    ctx.stroke()
+                }
+            }
+            Label { text: "Recent samples · session only"; color: window.soft; font.pixelSize: 11 }
             Metric { Layout.fillWidth: true; label: "Physical memory"; value: window.sample.memory ? window.bytes(window.sample.memory.used_bytes) + " / " + window.bytes(window.sample.memory.total_bytes) : "Unavailable"; fraction: window.sample.memory && window.sample.memory.total_bytes>0 ? window.sample.memory.used_bytes/window.sample.memory.total_bytes : -1 }
             Metric { Layout.fillWidth: true; label: "Swap"; value: window.sample.memory ? window.bytes(window.sample.memory.swap_total_bytes-window.sample.memory.swap_free_bytes) + " / " + window.bytes(window.sample.memory.swap_total_bytes) : "Unavailable"; fraction: window.sample.memory && window.sample.memory.swap_total_bytes>0 ? 1-window.sample.memory.swap_free_bytes/window.sample.memory.swap_total_bytes : -1 }
             Metric { Layout.fillWidth: true; label: "Uptime"; value: window.available(window.sample.uptime_seconds) ? Math.floor(window.sample.uptime_seconds/3600)+" h "+Math.floor(window.sample.uptime_seconds%3600/60)+" min" : "Unavailable" }
@@ -146,9 +236,72 @@ ApplicationWindow {
         }
     }
     Component {
+        id: analysisPage
+        ScrollView {
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: parent.width
+                spacing: 16
+                Label { text: "Folder analysis"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                Label {
+                    text: "Choose an owned folder. Only metadata is read; no file names, contents or deletion plans are returned."
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                }
+                RowLayout {
+                    Button { text: "Choose folder"; enabled: !telemetry.busy; onClicked: folderPicker.open(); Accessible.name: "Choose folder to analyze" }
+                    Button { text: "Cancel scan"; enabled: telemetry.busy && telemetry.page === "Analysis"; onClicked: telemetry.cancelScan() }
+                }
+                Label { visible: telemetry.busy && telemetry.page==="Analysis"; text: "Analyzing metadata…"; color: window.soft }
+                Label { visible: window.sample.kind!=="directory_scan" && !telemetry.busy; text: "No scan result. Select a folder to begin."; color: window.soft }
+                ColumnLayout {
+                    visible: window.sample.kind==="directory_scan"
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Metric { Layout.fillWidth: true; label: "Logical file size"; value: window.bytes(window.sample.logical_bytes) }
+                    Metric { Layout.fillWidth: true; label: "Allocated file space"; value: window.bytes(window.sample.allocated_bytes) }
+                    Repeater {
+                        model: [{k:"entries",name:"Entries inspected"},{k:"unique_files",name:"Unique files"},{k:"directories",name:"Directories"},{k:"duplicate_hardlinks",name:"Duplicate hardlinks skipped"},{k:"symlinks_skipped",name:"Symbolic links skipped"},{k:"special_skipped",name:"Special entries skipped"},{k:"mount_boundaries_skipped",name:"Mount boundaries skipped"},{k:"unavailable",name:"Unavailable entries"}]
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Label { text: modelData.name; color: window.ink; Layout.fillWidth: true }
+                            Label { text: window.available(window.sample[modelData.k]) ? String(window.sample[modelData.k]) : "Unavailable"; color: window.soft }
+                        }
+                    }
+                    Label { text: "Allocated bytes are not a guaranteed reclaimable-space estimate."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft }
+                }
+            }
+        }
+    }
+    Component {
         id: tablePage
         ColumnLayout {
             spacing: 8
+            RowLayout {
+                visible: window.destination === "Processes"
+                Layout.fillWidth: true
+                TextField {
+                    id: processSearch
+                    Layout.fillWidth: true
+                    placeholderText: "Search process name or PID"
+                    text: window.processQuery
+                    onTextEdited: window.processQuery = text
+                    Accessible.name: "Search processes"
+                    maximumLength: 128
+                }
+                ComboBox {
+                    Layout.preferredWidth: 120
+                    model: ["Memory", "CPU share", "PID"]
+                    currentIndex: window.processSort
+                    onActivated: window.processSort = currentIndex
+                    Accessible.name: "Sort processes by"
+                }
+            }
+            Label {
+                visible: window.destination === "Processes"
+                text: window.visibleProcessCount + " of " + ((window.sample.rows || []).length) + " processes"
+                color: window.soft
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Label { Layout.fillWidth: true; text: window.destination==="Processes" ? "Process / PID" : window.destination==="CPU" ? "Logical CPU" : "Block device"; color: window.soft }
@@ -159,7 +312,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                model: window.sample.rows || []
+                model: window.filteredRows
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
                     required property var modelData
@@ -177,6 +330,7 @@ ApplicationWindow {
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
                 }
             }
+            Label { visible: window.destination==="Processes" && !telemetry.busy && window.visibleProcessCount===0; text: "No matching processes"; color: window.soft }
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: window.destination==="Processes" ? "Same-user samples · CPU share across all logical CPUs · RSS is not additive" : window.destination==="Storage" ? "Raw block capacities · partitions may overlap · not filesystem free space" : "Utilization from kernel counter deltas"; color: window.soft }
         }
     }

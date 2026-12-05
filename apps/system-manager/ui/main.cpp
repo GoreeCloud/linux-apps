@@ -9,6 +9,11 @@
 #include <QFileInfo>
 #include <QVariantMap>
 #include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QVariant>
+#include <QUrl>
+#include <QDebug>
 #include <QQuickStyle>
 #include <unistd.h>
 
@@ -63,32 +68,46 @@ public:
         else if(requested=="Memory"){args={"memory","pressure"}; expectedKind="memory_detail";}
         else if(requested=="Storage"){args={"storage","list"}; expectedKind="block_devices";}
         else return;
-        if(current!=requested) values.clear();
-        current=requested;
         args.append("--json");
-        const QString executable=QCoreApplication::applicationDirPath()+"/gc-system";
-        const QFileInfo info(executable);
-        if(!info.isFile() || !info.isExecutable() || info.isSymLink() || ::geteuid()==0){
-            finishError();return;
-        }
-        buffer.clear(); failed=false; active=true; message.clear();
-        emit busyChanged(); emit changed();
-        child.setProgram(executable); child.setArguments(args);
-        child.setWorkingDirectory(QCoreApplication::applicationDirPath());
-        child.start(QIODevice::ReadOnly); timeout.start(5000);
+        launch(requested,args);
+    }
+    Q_INVOKABLE void scanFolder(const QUrl &url) {
+        if(active || !url.isLocalFile() || !url.host().isEmpty()) return;
+        const auto path=url.toLocalFile();
+        if(!QDir::isAbsolutePath(path) || path.size()>4096 || path.contains(QChar::Null)) return;
+        expectedKind="directory_scan";
+        values.clear();
+        launch("Analysis",{"storage","scan",path,"--json"});
+    }
+    Q_INVOKABLE void cancelScan() {
+        if(active && current=="Analysis"){ canceled=true; failed=true; child.kill(); }
     }
 signals:
     void busyChanged();
     void changed();
 private:
+    void launch(const QString &requested,const QStringList &args) {
+        if(current!=requested) values.clear();
+        current=requested;
+        const QString executable=QCoreApplication::applicationDirPath()+"/gc-system";
+        const QFileInfo info(executable);
+        if(!info.isFile() || !info.isExecutable() || info.isSymLink() || ::geteuid()==0){
+            finishError();return;
+        }
+        buffer.clear(); failed=false; canceled=false; active=true; message.clear();
+        emit busyChanged(); emit changed();
+        child.setProgram(executable); child.setArguments(args);
+        child.setWorkingDirectory(QCoreApplication::applicationDirPath());
+        child.start(QIODevice::ReadOnly); timeout.start(5000);
+    }
     static constexpr qsizetype maxOutput=4*1024*1024;
     QProcess child;
     QTimer timeout;
     QByteArray buffer;
-    bool active=false, failed=false;
+    bool active=false, failed=false, canceled=false;
     QString current, expectedKind, message;
     QVariantMap values;
-    void finishError(){ values.clear(); message="Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
+    void finishError(){ values.clear(); message=canceled ? "Scan canceled." : "Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
 };
 int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);
@@ -99,6 +118,53 @@ int main(int argc,char **argv) {
     engine.rootContext()->setContextProperty("telemetry",&bridge);
     engine.load(QUrl("qrc:/Main.qml"));
     if(engine.rootObjects().isEmpty()) return 1;
+    if(app.arguments().contains("--self-test")) {
+        QObject *root=engine.rootObjects().first();
+        root->setProperty("paused",true);
+        QTemporaryDir fixture;
+        if(!fixture.isValid()) return 1;
+        QFile file(fixture.filePath("sample"));
+        if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
+        file.close();
+        QStringList pages={"Overview","CPU","Processes","Memory","Storage","Analysis"};
+        int step=0;
+        QTimer poll;
+        QObject::connect(&poll,&QTimer::timeout,&app,[&]{
+            if(bridge.busy()) return;
+            if(!bridge.error().isEmpty() || bridge.page()!=pages.at(step) ||
+               root->property("destination").toString()!=pages.at(step) || bridge.data().isEmpty()) {
+                qWarning("Desktop qualification failed: sample or navigation");
+                app.exit(1); return;
+            }
+            if(pages.at(step)=="Processes") {
+                const int total=root->property("visibleProcessCount").toInt();
+                root->setProperty("processQuery","zz_no_matching_process_7cb4e3");
+                const int empty=root->property("visibleProcessCount").toInt();
+                root->setProperty("processQuery","");
+                if(total<1 || empty!=0 || root->property("visibleProcessCount").toInt()!=total) {
+                    qWarning("Desktop qualification failed: filtering"); app.exit(1); return;
+                }
+                root->setProperty("processSort",1);
+            }
+            if(pages.at(step)=="Analysis" &&
+               (bridge.data().value("logical_bytes").toLongLong()!=3 ||
+                bridge.data().value("unique_files").toInt()!=1 || bridge.data().value("partial").toBool())) {
+                qWarning("Desktop qualification failed: scan result"); app.exit(1); return;
+            }
+            if(++step==pages.size()) {
+                poll.stop(); qInfo("Desktop self-test passed: six views, process filter and synthetic scan"); app.exit(0); return;
+            }
+            root->setProperty("darkMode",step%2==0);
+            root->setProperty("width",step%2==0 ? 720 : 1050);
+            if(!QMetaObject::invokeMethod(root,"navigate",Q_ARG(QVariant,QVariant(pages.at(step))))) {
+                app.exit(1);return;
+            }
+            if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()));
+        });
+        QTimer::singleShot(25000,&app,[&]{qWarning("Desktop qualification timed out"); app.exit(1);});
+        poll.start(75);
+        return app.exec();
+    }
     return app.exec();
 }
 #include "main.moc"
