@@ -40,7 +40,9 @@ class InstallEvidenceTests(unittest.TestCase):
         (base / "current").symlink_to(layout + "/candidate")
         bin_dir = self.home / ".local/bin"
         bin_dir.mkdir(exist_ok=True)
-        (bin_dir / ("goreecloud-" + app)).symlink_to(base / "current" / ("goreecloud-" + app))
+        for filename in files:
+            if filename != "pulse-frame.svg":
+                (bin_dir / filename).symlink_to(base / "current" / filename)
         return base, release, hashlib.sha256(raw).hexdigest()
 
     def checked(self, app, digest, commit=None):
@@ -98,6 +100,14 @@ class InstallEvidenceTests(unittest.TestCase):
         launcher.symlink_to(release / "gc-uninstaller")
         with self.assertRaises(ValueError):
             self.checked("uninstaller", digest)
+
+    def test_wrong_cli_alias(self):
+        _, release, digest = self.fixture("system-manager")
+        launcher = self.home / ".local/bin/gc-system"
+        launcher.unlink()
+        launcher.symlink_to(release / "goreecloud-system-manager")
+        with self.assertRaises(ValueError):
+            self.checked("system-manager", digest)
 
     def test_writable_payload(self):
         _, release, digest = self.fixture("uninstaller")
