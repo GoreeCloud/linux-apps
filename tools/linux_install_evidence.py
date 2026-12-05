@@ -72,12 +72,14 @@ def unique_pairs(pairs):
     return result
 
 
-def verify(home, app, commit, manifest_digest):
-    require(os.getuid() != 0, "run as the installation owner, not root")
+def verify_layout(base, bin_dir, app, commit, manifest_digest):
+    """Verify an explicit installer layout; caller must authorize the paths."""
+    require(os.getuid() != 0 and os.getuid() == os.geteuid(),
+            "run as the installation owner, not root")
     require(app in APPS and HEX40.fullmatch(commit) and HEX64.fullmatch(manifest_digest),
             "invalid application or expected identity")
     layout, manifest_name, commit_key, names = APPS[app]
-    base = home / ".local/share/goreecloud" / app
+    private_directory(bin_dir)
     for directory in (base, base / layout):
         private_directory(directory)
     current = base / "current"
@@ -114,7 +116,7 @@ def verify(home, app, commit, manifest_digest):
     for name in names:
         if name == "pulse-frame.svg":
             continue
-        launcher = home / ".local/bin" / name
+        launcher = bin_dir / name
         require(launcher.is_symlink() and launcher.resolve(strict=True)
                 == (directory / name).resolve(strict=True),
                 "default entrypoint does not resolve to verified payload: " + name)
@@ -123,6 +125,12 @@ def verify(home, app, commit, manifest_digest):
             "manifest_sha256": manifest_digest, "payload_files_verified": len(names),
             "launcher_matches": True, "status": "installed_bytes_match",
             "runtime_health_verified": False, "signature_verified": False}
+
+
+def verify(home, app, commit, manifest_digest):
+    require(app in APPS, "unknown application")
+    return verify_layout(home / ".local/share/goreecloud" / app,
+                         home / ".local/bin", app, commit, manifest_digest)
 
 
 def main():
