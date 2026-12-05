@@ -81,6 +81,35 @@ jobs:
               assert subprocess.run([exe,"storage","scan",d],capture_output=True).returncode==2
               print("Metadata-only scan fixture passed")
           PY
+      - name: Cache preview and filesystem capacity fixture
+        run: |
+          python3 - <<'PY'
+          import json,tempfile,subprocess,pathlib,os,time
+          exe=str(pathlib.Path("target/debug/gc-system").resolve())
+          with tempfile.TemporaryDirectory(prefix="gc-clean-fixture-") as tmp:
+              p=pathlib.Path(tmp)
+              d=p/"thumbnails"/"normal"; d.mkdir(parents=True)
+              old=d/"0123456789abcdef0123456789abcdef.png"; old.write_bytes(b"fixture")
+              fresh=d/"1123456789abcdef0123456789abcdef.png"; fresh.write_bytes(b"fresh")
+              bad=d/"cookies.sqlite"; bad.write_bytes(b"excluded")
+              hard=d/"2123456789abcdef0123456789abcdef.png"; hard.write_bytes(b"hard"); os.link(hard,d/"alias")
+              link=d/"3123456789abcdef0123456789abcdef.png"; link.symlink_to(old)
+              for f in (old,hard,bad): os.utime(f,(time.time()-40*86400,)*2)
+              env=dict(os.environ,XDG_CACHE_HOME=tmp)
+              before={f.name:f.lstat().st_ino for f in d.iterdir()}
+              r=json.loads(subprocess.check_output([exe,"clean","preview","--json"],env=env))
+              assert r["rows"][0]["candidate_files"]==1 and r["rows"][0]["logical_bytes"]==7 and r["rows"][0]["allocated_bytes"]==old.stat().st_blocks*512
+              assert r["execution_supported"] is False and not r["partial"] and r["excluded"]==5
+              assert before=={f.name:f.lstat().st_ino for f in d.iterdir()}
+              assert subprocess.run([exe,"clean","apply"],capture_output=True,env=env).returncode==2
+              assert subprocess.run([exe,"clean","preview"],capture_output=True,env=env).returncode==2
+              alias=p/"cache-alias"; alias.symlink_to(p)
+              assert subprocess.run([exe,"clean","preview","--json"],capture_output=True,env=dict(env,XDG_CACHE_HOME=str(alias))).returncode==1
+              s=json.loads(subprocess.check_output([exe,"storage","scan",tmp,"--json"]))
+              f=os.statvfs(tmp); c=s["filesystem"]
+              assert c["total_bytes"]==f.f_blocks*f.f_frsize and c["used_bytes"]+c["free_bytes"]==c["total_bytes"] and c["available_bytes"]+c["reserved_bytes"]==c["free_bytes"]
+              print("Preview and capacity fixture passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -117,7 +146,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native six-view interaction and scan qualification
+      - name: Native seven-view interaction, scan and cleaner qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software

@@ -79,8 +79,14 @@ public:
         values.clear();
         launch("Analysis",{"storage","scan",path,"--json"});
     }
+    Q_INVOKABLE void previewCleaner() {
+        if(active) return;
+        expectedKind="clean_preview";
+        values.clear();
+        launch("Cleaner",{"clean","preview","--json"});
+    }
     Q_INVOKABLE void cancelScan() {
-        if(active && current=="Analysis"){ canceled=true; failed=true; child.kill(); }
+        if(active && (current=="Analysis" || current=="Cleaner")){ canceled=true; failed=true; child.kill(); }
     }
 signals:
     void busyChanged();
@@ -126,7 +132,7 @@ int main(int argc,char **argv) {
         QFile file(fixture.filePath("sample"));
         if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
         file.close();
-        QStringList pages={"Overview","CPU","Processes","Memory","Storage","Analysis"};
+        QStringList pages={"Overview","CPU","Processes","Memory","Storage","Analysis","Cleaner"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -148,11 +154,18 @@ int main(int argc,char **argv) {
             }
             if(pages.at(step)=="Analysis" &&
                (bridge.data().value("logical_bytes").toLongLong()!=3 ||
-                bridge.data().value("unique_files").toInt()!=1 || bridge.data().value("partial").toBool())) {
+                bridge.data().value("unique_files").toInt()!=1 || bridge.data().value("partial").toBool() || bridge.data().value("filesystem").toMap().value("total_bytes").toLongLong()<=0)) {
                 qWarning("Desktop qualification failed: scan result"); app.exit(1); return;
             }
+            if(pages.at(step)=="Cleaner" &&
+               (bridge.data().value("kind").toString()!="clean_preview" ||
+                bridge.data().value("execution_supported").toBool() ||
+                bridge.data().value("cache_present").toBool() ||
+                bridge.data().value("rows").toList().size()!=4)) {
+                qWarning("Desktop qualification failed: isolated cleaner preview"); app.exit(1); return;
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: six views, process filter and synthetic scan"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: seven views, process filter, synthetic scan and isolated cleaner preview"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
@@ -160,6 +173,11 @@ int main(int argc,char **argv) {
                 app.exit(1);return;
             }
             if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()));
+            if(pages.at(step)=="Cleaner") {
+                // Self-test only: route the explicit preview into the disposable fixture.
+                qputenv("XDG_CACHE_HOME",fixture.path().toUtf8());
+                bridge.previewCleaner();
+            }
         });
         QTimer::singleShot(25000,&app,[&]{qWarning("Desktop qualification timed out"); app.exit(1);});
         poll.start(75);
