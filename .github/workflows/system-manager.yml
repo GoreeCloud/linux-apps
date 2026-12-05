@@ -51,6 +51,7 @@ jobs:
           assert all(r["percent"] is None or 0<=r["percent"]<=100 for r in c["rows"])
           m=run("memory","pressure")
           assert m["kind"]=="memory_detail" and m["MemFree"]>=0
+          assert 0<=m["MemAvailable"]<=m["MemTotal"]
           p=run("process","list")
           assert p["kind"]=="same_uid_processes" and p["rows"]
           assert all(set(r)=={"pid","ppid","name","rss_bytes","cpu_percent"} for r in p["rows"])
@@ -334,7 +335,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native sixteen-view interaction and duplicate qualification
+      - name: Native sixteen-view interaction and responsive navigation qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
