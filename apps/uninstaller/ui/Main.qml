@@ -143,6 +143,17 @@ ApplicationWindow {
     readonly property var filteredServices: (backend.services.rows || []).filter(r => (serviceType===0 || r.unit.endsWith(["",".service",".socket",".timer"][serviceType])) && (r.unit+" "+(r.unit_file_state || "")+" "+(r.active_state || "")+" "+(r.package_candidates || []).join(" ")).toLowerCase().includes(serviceQuery.trim().toLowerCase()))
     readonly property int filteredServiceCount: filteredServices.length
     readonly property int launcherCount: (backend.launchers.rows || []).length
+    function canNavigateLauncher(row) {
+        return !backend.busy && backend.launchers.ownership_state==="observed"
+            && row.ownership_record_matched===true
+            && backend.rows.some(p=>p.source==="dpkg" && p.id===row.package_id)
+    }
+    readonly property int navigableLauncherCount: filteredLaunchers.filter(r=>canNavigateLauncher(r)).length
+    readonly property bool launcherWarningVisible: launcherWarning.visible
+    function firstLauncherEnabled() {
+        const item=appLauncherList.itemAtIndex(0)
+        return item ? item.enabled : null
+    }
     property bool showAllLaunchers: false
     property string launcherQuery: ""
     readonly property var filteredLaunchers: (backend.launchers.rows || []).filter(r => (showAllLaunchers || (!r.hidden && !r.no_display && !r.desktop_restricted)) && (r.name+" "+r.desktop_id+" "+(r.package_id || "")+" "+r.categories.join(" ")).toLowerCase().includes(launcherQuery.trim().toLowerCase()))
@@ -227,6 +238,7 @@ ApplicationWindow {
                 GcButton { text: "Retry"; enabled: !backend.busy; onClicked: backend.inspectLaunchers(); Accessible.name: "Retry application inspection" }
             }
             Label {
+                id: launcherWarning
                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                 visible: !backend.busy && !!backend.launchers.kind && backend.launchers.ownership_state!=="observed"
                 color: window.theme.warning
@@ -234,14 +246,15 @@ ApplicationWindow {
             }
             ListView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                id: appLauncherList
                 model: window.filteredLaunchers
                 ScrollBar.vertical: ScrollBar {}
                 delegate: ItemDelegate {
                     required property var modelData
                     width: ListView.view.width; height: 66
-                    enabled: !backend.busy && modelData.ownership_record_matched && backend.rows.some(p=>p.source==="dpkg" && p.id===modelData.package_id)
+                    enabled: window.canNavigateLauncher(modelData)
                     Accessible.name: modelData.name+", "+(modelData.package_id || "ownership uncertain")
-                    onClicked: { appDialog.close(); window.choose(modelData.package_id) }
+                    onClicked: { if(window.canNavigateLauncher(modelData)) { appDialog.close(); window.choose(modelData.package_id) } }
                     contentItem: ColumnLayout {
                         spacing: 2
                         Label { Layout.fillWidth: true; text: modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink; font.weight: Font.DemiBold }

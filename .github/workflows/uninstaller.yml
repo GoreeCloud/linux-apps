@@ -223,3 +223,5 @@ jobs:
           grep -F "Desktop self-test passed" "$RUNNER_TEMP/ui.log"
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/ui.log"
           sha256sum --check "$RUNNER_TEMP/dpkg-before"
+      - name: Isolated launcher fault injection
+        run: python3 apps/uninstaller/scripts/test-launcher-faults.py "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller"

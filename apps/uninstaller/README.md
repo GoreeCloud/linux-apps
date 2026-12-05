@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.11. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.12. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -73,3 +73,7 @@ The native backend resolves the actual Linux running image via /proc/self/exe; o
 ## Launcher resilience
 
 Ownership queries retry once only on GNU timeout exit 124 (8-second deadline plus 1-second kill grace per attempt). Other failures do not retry. Trusted system desktop metadata remains visible with ownership_state timed_out or unavailable, zero matches and null package IDs; no unsafe-directory fallback, launch, or package navigation without an observed matching inventory identity. A complete qualification still requires observed ownership. The Applications dialog exposes Retry and explicit degraded-state explanations.
+
+## Deterministic launcher fault qualification
+
+Run python3 scripts/test-launcher-faults.py /absolute/path/to/qualified/ui-build/goreecloud-uninstaller. The test copies only the GUI to private temporary directories and creates explicit synthetic companion responses; it never replaces the installed CLI, touches host package databases, or weakens live qualification. The actual QML dialog, warning, navigation predicate and delegate enabled state are exercised for observed ownership, timeouts, unavailable ownership, stale catalog matches and contradictory evidence.

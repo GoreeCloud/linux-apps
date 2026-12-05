@@ -262,6 +262,51 @@ int main(int argc,char **argv) {
     engine.rootContext()->setContextProperty("designTokens",design.toVariantMap());
     engine.load(QUrl("qrc:/Main.qml"));
     if(engine.rootObjects().isEmpty()) return 1;
+    // Diagnostic assertion mode only: normal subprocess and response checks are
+    // unchanged. The test harness supplies a fixture companion in a private copy.
+    if(app.arguments().contains("--self-test-launcher-fixture")) {
+        const auto args=app.arguments();
+        const int index=args.indexOf("--self-test-launcher-fixture");
+        const auto scenario=args.value(index+1);
+        if(!QStringList{"observed","timed_out","unavailable","stale","contradictory"}.contains(scenario)) return 2;
+        auto *root=engine.rootObjects().first();
+        int phase=0;
+        QTimer poll;
+        QObject::connect(&poll,&QTimer::timeout,&app,[&]{
+            if(backend.busy()) return;
+            if(phase==0) {
+                if(!backend.error().isEmpty() || backend.rows().size()!=1) { qWarning("Fixture inventory failed"); app.exit(1); return; }
+                phase=1;
+                if(!QMetaObject::invokeMethod(root,"openApplications")) { app.exit(1); return; }
+                return;
+            }
+            if(!root->property("applicationDialogVisible").toBool()) { app.exit(1); return; }
+            const auto evidence=backend.launchers();
+            if(scenario=="contradictory") {
+                if(backend.error().isEmpty() || !evidence.isEmpty() || root->property("launcherCount").toInt()!=0) { qWarning("Contradictory ownership was not refused"); app.exit(1); return; }
+            } else {
+                const bool degraded=scenario=="timed_out" || scenario=="unavailable";
+                const bool navigable=scenario=="observed";
+                const auto expected=scenario=="stale" ? QString("observed") : scenario;
+                if(!backend.error().isEmpty() || evidence.value("ownership_state").toString()!=expected
+                   || root->property("launcherCount").toInt()!=1 || root->property("filteredLauncherCount").toInt()!=1
+                   || root->property("launcherWarningVisible").toBool()!=degraded
+                   || root->property("navigableLauncherCount").toInt()!=(navigable?1:0)) {
+                    qWarning("Fixture launcher state failed: %s",qPrintable(scenario)); app.exit(1); return;
+                }
+                QVariant enabled;
+                if(!QMetaObject::invokeMethod(root,"firstLauncherEnabled",Q_RETURN_ARG(QVariant,enabled))) { app.exit(1); return; }
+                if(!enabled.isValid() || enabled.isNull()) return; // wait for actual delegate creation
+                if(enabled.toBool()!=navigable) { qWarning("Fixture delegate navigation mismatch"); app.exit(1); return; }
+            }
+            qInfo("Launcher fixture passed: %s",qPrintable(scenario));
+            poll.stop();
+            app.exit(0);
+        });
+        QTimer::singleShot(10000,&app,[&]{ qWarning("Launcher fixture deadline"); app.exit(1); });
+        poll.start(50);
+        return app.exec();
+    }
     if(app.arguments().contains("--self-test")) {
         auto *root=engine.rootObjects().first();
         int phase=0;
