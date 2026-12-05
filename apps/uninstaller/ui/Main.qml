@@ -14,6 +14,7 @@ ApplicationWindow {
     property string query: ""
     property string selectedId: ""
     property int filterIndex: 0
+    property int sourceIndex: 0
     property int sortIndex: 0
     readonly property var theme: designTokens.semantic[darkMode ? "dark" : "light"]
     readonly property var brand: designTokens.accent[darkMode ? "dark" : "light"]
@@ -28,7 +29,8 @@ ApplicationWindow {
     readonly property var plan: backend.preview.target && backend.preview.target.id === selectedId ? backend.preview : ({})
     readonly property var filtered: {
         const q=query.trim().toLowerCase()
-        let result=backend.rows.filter(r => (!q || (r.id+" "+r.version).toLowerCase().includes(q))
+        let result=backend.rows.filter(r => (!q || (r.id+" "+r.version+" "+r.source+" "+r.scope).toLowerCase().includes(q))
+                   && (sourceIndex===0 || r.source===["","dpkg","flatpak","snap"][sourceIndex])
                    && (filterIndex===0 || (filterIndex===1 ? !r.protected_or_uncertain : r.protected_or_uncertain)))
         if(sortIndex===1) result.sort((a,b) => (b.installed_kib ?? -1)-(a.installed_kib ?? -1) || a.id.localeCompare(b.id))
         return result
@@ -62,7 +64,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 4
                 Label { text: "Uninstaller"; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
-                Label { text: "Local packages · APT / dpkg"; color: window.muted }
+                Label { text: "Local software · dpkg, Flatpak and Snap"; color: window.muted }
             }
             Switch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
             Button {
@@ -90,8 +92,8 @@ ApplicationWindow {
                 Accessible.name: "Search installed packages"
             }
             ComboBox {
-                Layout.preferredWidth: 150
-                model: ["All packages","Reviewable","Protected"]
+                Layout.preferredWidth: 170
+                model: ["All entries","APT reviewable","Protected / uncertain"]
                 currentIndex: window.filterIndex
                 onActivated: window.filterIndex=currentIndex
                 Accessible.name: "Filter package protection"
@@ -106,7 +108,14 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true
-            Label { Layout.fillWidth: true; text: window.visibleCount+" of "+backend.rows.length+" packages"; color: window.muted }
+            ComboBox {
+                Layout.preferredWidth: 135
+                model: ["All sources","dpkg","Flatpak","Snap"]
+                currentIndex: window.sourceIndex
+                onActivated: window.sourceIndex=currentIndex
+                Accessible.name: "Filter package source"
+            }
+            Label { Layout.fillWidth: true; text: window.visibleCount+" of "+backend.rows.length+" entries"; color: window.muted }
             Label { text: backend.busy ? "Reading local state…" : "Read-only"; color: window.muted }
         }
         Label {
@@ -114,6 +123,12 @@ ApplicationWindow {
             text: backend.error
             color: window.theme.warning
             Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+        }
+        Label {
+            Layout.fillWidth: true
+            text: backend.sources.map(s => s.source+" "+s.scope+": "+(s.state==="observed"?s.count:s.state.replace("_"," "))).join("  ·  ")
+            color: window.muted
             wrapMode: Text.WordWrap
         }
         RowLayout {
@@ -157,8 +172,8 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
-                                Text { Layout.fillWidth: true; text: entry.modelData.id; elide: Text.ElideRight; textFormat: Text.PlainText; font.weight: Font.DemiBold; color: window.ink }
-                                Text { Layout.fillWidth: true; text: entry.modelData.version+(entry.modelData.protected_or_uncertain?" · Protected":""); elide: Text.ElideRight; textFormat: Text.PlainText; color: window.muted; font.pixelSize: 12 }
+                                Text { Layout.fillWidth: true; text: entry.modelData.name; elide: Text.ElideRight; textFormat: Text.PlainText; font.weight: Font.DemiBold; color: window.ink }
+                                Text { Layout.fillWidth: true; text: entry.modelData.source+" · "+entry.modelData.scope+" · "+entry.modelData.version+(entry.modelData.protected_or_uncertain?" · Uncertain":""); elide: Text.ElideRight; textFormat: Text.PlainText; color: window.muted; font.pixelSize: 12 }
                             }
                             Text { Layout.preferredWidth: 84; text: window.sizeText(entry.modelData.installed_kib); color: window.ink; font.pixelSize: 12 }
                         }
@@ -188,7 +203,7 @@ ApplicationWindow {
                         spacing: 8
                         Label { text: window.selected.id || ""; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink }
                         Repeater {
-                            model: [{label:"Version",value:window.selected.version || "Unknown"},{label:"Source",value:"dpkg / system"},{label:"Installed size",value:window.sizeText(window.selected.installed_kib)}]
+                            model: [{label:"Version",value:window.selected.version || "Unknown"},{label:"Source",value:(window.selected.source || "")+" / "+(window.selected.scope || "")},{label:"Installed size",value:window.sizeText(window.selected.installed_kib)}]
                             ColumnLayout {
                                 required property var modelData
                                 Layout.fillWidth: true
@@ -197,11 +212,11 @@ ApplicationWindow {
                                 Label { text: modelData.value; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: window.ink }
                             }
                         }
-                        Label { visible: !!window.selected.protected_or_uncertain; text: "Protected or uncertain — simulation blocked."; color: window.theme.warning; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                        Label { visible: !!window.selected.protected_or_uncertain; text: window.selected.source==="dpkg" ? "Protected or uncertain — simulation blocked." : "Inventory only — native removal preview not qualified for this source."; color: window.theme.warning; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                         Button {
                             text: "Preview removal"
                             Layout.fillWidth: true
-                            enabled: !backend.busy && !!window.selected.id && !window.selected.protected_or_uncertain
+                            enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg" && !window.selected.protected_or_uncertain
                             onClicked: backend.simulate(window.selectedId)
                             Accessible.name: "Simulate removal without changes"
                         }

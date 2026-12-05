@@ -56,6 +56,23 @@ jobs:
           assert before == open("/var/lib/dpkg/status", "rb").read()
           print("Native APT read-only simulation and protected-target refusal passed")
           PY
+      - name: Unified catalog contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe = "target/debug/gc-uninstaller"
+          c = json.loads(subprocess.check_output([exe, "apps", "catalog", "--format", "json"]))
+          assert c["kind"] == "application_catalog" and c["execution_allowed"] is False
+          assert c["complete_for_all_sources"] is False
+          assert len(c["sources"]) == 4 and len({r["id"] for r in c["rows"]}) == len(c["rows"])
+          for s in c["sources"]:
+              assert s["state"] in ("observed", "unavailable", "not_installed")
+              assert s["count"] == sum(r["source"] == s["source"] and r["scope"] == s["scope"] for r in c["rows"]) if s["state"] == "observed" else s["count"] is None
+          assert any(s["source"] == "dpkg" and s["state"] == "observed" and s["count"] > 0 for s in c["sources"])
+          assert all(r["protected_or_uncertain"] and r["preview_supported"] is False for r in c["rows"] if r["source"] != "dpkg")
+          assert subprocess.run([exe, "remove", "flatpak:system:org.example.App:x86_64:stable", "--dry-run", "--simulate-apt"],capture_output=True).returncode == 2
+          print("Unified catalog and cross-source refusal passed")
+          PYTEST
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35

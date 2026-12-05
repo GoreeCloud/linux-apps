@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -23,6 +24,7 @@ class Backend final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantList rows READ rows NOTIFY changed)
+    Q_PROPERTY(QVariantList sources READ sources NOTIFY changed)
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
 public:
     Backend() {
@@ -44,8 +46,9 @@ public:
                 || o.value("schema_version").toInt()!=1 || o.value("kind").toString()!=expected) {
                 fail(); return;
             }
-            if(expected=="installed_packages") {
-                if(!o.value("rows").isArray() || o.value("complete_for_all_sources")!=QJsonValue(false)) { fail(); return; }
+            if(expected=="application_catalog") {
+                if(!o.value("rows").isArray() || !o.value("sources").isArray() || o.value("complete_for_all_sources")!=QJsonValue(false) || o.value("execution_allowed")!=QJsonValue(false)) { fail(); return; }
+                observations=o.value("sources").toArray().toVariantList();
                 inventory=o.value("rows").toArray().toVariantList();
             } else {
                 if(o.value("target").toObject().value("id").toString()!=target
@@ -70,11 +73,12 @@ public:
     bool busy() const { return active; }
     QString error() const { return message; }
     QVariantList rows() const { return inventory; }
+    QVariantList sources() const { return observations; }
     QVariantMap preview() const { return result; }
     Q_INVOKABLE void refresh() {
         if(active) return;
-        inventory.clear(); result.clear(); target.clear();
-        launch("installed_packages", {"apps","list","--format","json"});
+        inventory.clear(); observations.clear(); result.clear(); target.clear();
+        launch("application_catalog", {"apps","catalog","--format","json"});
     }
     Q_INVOKABLE void clearPreview() {
         if(active) return;
@@ -89,7 +93,7 @@ public:
         if(identity.match(id).hasMatch()) {
             for(const auto &row: inventory) {
                 const auto p=row.toMap();
-                if(p.value("id").toString()==id && p.value("protected_or_uncertain").isValid()
+                if(p.value("id").toString()==id && p.value("source").toString()=="dpkg" && p.value("protected_or_uncertain").isValid()
                     && !p.value("protected_or_uncertain").toBool()) { allowed=true; break; }
             }
         }
@@ -107,7 +111,7 @@ private:
     }
     void fail() {
         timer.stop(); result.clear();
-        if(expected=="installed_packages") inventory.clear();
+        if(expected=="application_catalog") { inventory.clear(); observations.clear(); }
         active=false; message="Read-only operation unavailable or refused. Refresh and review again.";
         emit changed();
     }
@@ -118,18 +122,18 @@ private:
         if(::geteuid()==0 || !info.isFile() || !info.isExecutable() || info.isSymLink()) { fail(); return; }
         failed=false; active=true; message.clear(); buffer.clear(); emit changed();
         QProcessEnvironment env;
-        env.insert("PATH","/usr/bin:/bin"); env.insert("LC_ALL","C");
+        env.insert("PATH","/usr/bin:/bin"); env.insert("LC_ALL","C"); env.insert("HOME",QDir::homePath());
         child.setProcessEnvironment(env);
         child.setProgram(executable); child.setArguments(args);
         child.setWorkingDirectory(QCoreApplication::applicationDirPath());
-        timer.start(kind=="installed_packages"?8000:28000);
+        timer.start(kind=="application_catalog"?24000:28000);
         child.start(QIODevice::ReadOnly);
     }
     static constexpr qsizetype limit=8*1024*1024;
     QProcess child;
     QTimer timer;
     QByteArray buffer;
-    QVariantList inventory;
+    QVariantList inventory,observations;
     QVariantMap result;
     QString expected,target,message;
     bool active=false,failed=false;
@@ -157,12 +161,28 @@ int main(int argc,char **argv) {
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
             if(backend.busy()) return;
             if(phase==0) {
-                if(!backend.error().isEmpty() || backend.rows().isEmpty()) { app.exit(1); return; }
+                if(!backend.error().isEmpty() || backend.rows().isEmpty() || backend.sources().size()!=4) { app.exit(1); return; }
                 const int total=root->property("visibleCount").toInt();
                 root->setProperty("query","zz_gc_no_match_7c1a");
                 if(total<1 || root->property("visibleCount").toInt()!=0) { app.exit(1); return; }
                 root->setProperty("query","");
                 if(root->property("visibleCount").toInt()!=total) { app.exit(1); return; }
+                for(int i=1;i<=3;i++) {
+                    int count=0;
+                    const QString source=QStringList{"","dpkg","flatpak","snap"}.at(i);
+                    for(const auto &r:backend.rows()) if(r.toMap().value("source").toString()==source) count++;
+                    root->setProperty("sourceIndex",i);
+                    if(root->property("visibleCount").toInt()!=count) { app.exit(1); return; }
+                }
+                root->setProperty("sourceIndex",0);
+                for(const auto &r:backend.rows()) {
+                    const auto p=r.toMap();
+                    if(p.value("source").toString()!="dpkg") {
+                        backend.simulate(p.value("id").toString());
+                        if(backend.error().isEmpty() || backend.busy()) { app.exit(1); return; }
+                        backend.clearPreview(); break;
+                    }
+                }
                 root->setProperty("darkMode",true);
                 root->setProperty("width",760);
                 backend.simulate("apt:amd64");
@@ -170,7 +190,7 @@ int main(int argc,char **argv) {
                 backend.clearPreview();
                 for(const auto &r:backend.rows()) {
                     auto p=r.toMap();
-                    if(QStringList{"jq","tree","zip","unzip"}.contains(p.value("name").toString())
+                    if(p.value("source").toString()=="dpkg" && QStringList{"jq","tree","zip","unzip"}.contains(p.value("name").toString())
                        && !p.value("protected_or_uncertain").toBool()) {
                         selected=p.value("id").toString(); break;
                     }
@@ -184,7 +204,7 @@ int main(int argc,char **argv) {
                    || r.value("target").toMap().value("id").toString()!=selected
                    || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
                 poll.stop();
-                qInfo("Desktop self-test passed: inventory, search, compact dark layout, protected refusal and APT preview");
+                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, protected refusal and APT preview");
                 app.exit(0);
             }
         });
