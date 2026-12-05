@@ -122,7 +122,10 @@ fn process(pid: u32, uid: u32) -> Option<Process> {
         return None;
     }
     let last = proc_stat(&bounded_read(&format!("{path}/stat")).ok()?, pid)?;
-    if first.1 != last.1 || first.3 != last.3 {
+    if first.1 != last.1
+        || first.3 != last.3
+        || real_uid(&bounded_read(&format!("{path}/status")).ok()?) != Some(uid)
+    {
         return None;
     }
     Some(Process {
@@ -376,6 +379,110 @@ pub fn inspect(pid: u32) -> Option<String> {
     Some(format!("{{\"schema_version\":1,\"kind\":\"process_inspect\",\"pid\":{pid},\"ppid\":{parent},\"start_ticks\":{start},\"name\":{},\"state\":\"{state}\",\"threads\":{},\"rss_bytes\":{},\"swap_bytes\":{},\"operations_supported\":false}}",quote(&name),num(threads),num(rss),num(swap)))
 }
 
+/// Parent links must survive two samples, remain in caller scope and point to an
+/// older (or same-tick) process. Equal ticks alone do not prove identity.
+fn observed_parent(
+    p: &Process,
+    a: &BTreeMap<u32, Process>,
+    b: &BTreeMap<u32, Process>,
+) -> Option<u32> {
+    if p.parent == 0 || p.parent == p.pid {
+        return None;
+    }
+    let old = a.get(&p.pid)?;
+    let parent = b.get(&p.parent)?;
+    let previous_parent = a.get(&p.parent)?;
+    (old.start == p.start
+        && old.parent == p.parent
+        && previous_parent.start == parent.start
+        && parent.start <= p.start)
+        .then_some(parent.pid)
+}
+fn hierarchy(a: &BTreeMap<u32, Process>, b: &BTreeMap<u32, Process>, partial: bool) -> String {
+    use std::collections::BTreeSet;
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for p in b.values() {
+        match observed_parent(p, a, b) {
+            Some(parent) => children.entry(parent).or_default().push(p.pid),
+            None => roots.push(p.pid),
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    let mut unresolved = 0usize;
+    let mut groups: BTreeMap<&str, (usize, usize, u64)> = BTreeMap::new();
+    for p in b.values() {
+        let group = groups.entry(&p.name).or_default();
+        group.0 += 1;
+        if let Some(bytes) = p.rss_kib.and_then(|n| n.checked_mul(1024)) {
+            if let Some(sum) = group.2.checked_add(bytes) {
+                group.1 += 1;
+                group.2 = sum;
+            }
+        }
+    }
+    let mut stack: Vec<(u32, Option<u32>, usize)> =
+        roots.iter().rev().map(|&pid| (pid, None, 0)).collect();
+    let mut walk = |stack: &mut Vec<(u32, Option<u32>, usize)>| {
+        while let Some((pid, parent, depth)) = stack.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            let p = &b[&pid];
+            if parent.is_none() && p.parent != 0 {
+                unresolved += 1;
+            }
+            let rss = p
+                .rss_kib
+                .and_then(|n| n.checked_mul(1024))
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "null".into());
+            let linked = parent
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "null".into());
+            rows.push(format!("{{\"pid\":{pid},\"ppid\":{},\"start_ticks\":{},\"observed_parent_pid\":{linked},\"depth\":{depth},\"name\":{},\"rss_bytes\":{rss}}}",p.parent,p.start,quote(&p.name)));
+            if let Some(kids) = children.get(&pid) {
+                stack.extend(
+                    kids.iter()
+                        .rev()
+                        .map(|&child| (child, Some(pid), depth + 1)),
+                );
+            }
+        }
+    };
+    walk(&mut stack);
+    // Cycles in a non-atomic snapshot are not a valid hierarchy. Emit any
+    // unvisited rows as detached roots, never invent an edge.
+    let mut detached = 0;
+    for p in b.values().filter(|p| !seen.contains(&p.pid)) {
+        detached += 1;
+        if p.parent != 0 {
+            unresolved += 1;
+        }
+        let rss = p
+            .rss_kib
+            .and_then(|n| n.checked_mul(1024))
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "null".into());
+        rows.push(format!("{{\"pid\":{},\"ppid\":{},\"start_ticks\":{},\"observed_parent_pid\":null,\"depth\":0,\"name\":{},\"rss_bytes\":{rss}}}",p.pid,p.parent,p.start,quote(&p.name)));
+    }
+    let mut group_rows = groups.into_iter().collect::<Vec<_>>();
+    group_rows.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
+    let groups=group_rows.iter().map(|(name,(count,known,rss))|format!("{{\"name\":{},\"process_count\":{count},\"rss_known_count\":{known},\"known_rss_sum_bytes\":{}}}",quote(name),if *known==0{"null".into()}else{rss.to_string()})).collect::<Vec<_>>();
+    format!("{{\"schema_version\":1,\"kind\":\"process_tree\",\"partial\":{},\"unresolved_parents\":{unresolved},\"grouping\":\"comm_label_not_application_identity\",\"rows\":[{}],\"groups\":[{}]}}",partial||detached>0,rows.join(","),groups.join(","))
+}
+pub fn process_tree() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let uid = super::scan::uid().ok()?;
+    let (a, pa) = proc_sample(uid).ok()?;
+    std::thread::sleep(Duration::from_millis(150));
+    let (b, pb) = proc_sample(uid).ok()?;
+    Some(hierarchy(&a, &b, pa || pb))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +546,30 @@ mod tests {
         assert!(proc_rows(&a, &b, Some(20))[0].contains("\"cpu_percent\":null"));
         b.get_mut(&7).unwrap().start = 1;
         assert!(proc_rows(&a, &b, Some(20))[0].contains("\"cpu_percent\":20.00"));
+    }
+    #[test]
+    fn hierarchy_identity_and_cycles() {
+        let make = |pid, parent, start| Process {
+            pid,
+            parent,
+            start,
+            ticks: 0,
+            rss_kib: Some(1),
+            name: "fixture".into(),
+        };
+        let a = BTreeMap::from([(1, make(1, 0, 1)), (2, make(2, 1, 2)), (3, make(3, 2, 3))]);
+        let mut b = BTreeMap::from([(1, make(1, 0, 1)), (2, make(2, 1, 2)), (3, make(3, 2, 3))]);
+        assert_eq!(observed_parent(&b[&2], &a, &b), Some(1));
+        assert!(hierarchy(&a, &b, false).contains("\"depth\":2"));
+        assert!(hierarchy(&a, &b, false).contains("\"process_count\":3"));
+        b.get_mut(&1).unwrap().start = 4;
+        assert_eq!(observed_parent(&b[&2], &a, &b), None);
+        b.get_mut(&3).unwrap().parent = 99;
+        assert_eq!(observed_parent(&b[&3], &a, &b), None);
+        let cycle = BTreeMap::from([(1, make(1, 2, 1)), (2, make(2, 1, 1))]);
+        let json = hierarchy(&cycle, &cycle, false);
+        assert!(json.contains("\"partial\":true"));
+        assert_eq!(json.matches("\"observed_parent_pid\":null").count(), 2);
     }
     #[test]
     fn hostile_names_are_plain_json() {

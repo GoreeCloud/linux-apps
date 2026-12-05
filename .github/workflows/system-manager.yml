@@ -156,6 +156,25 @@ jobs:
               assert subprocess.run([exe,*args],capture_output=True).returncode==code
           print("Diagnostics and scoped process inspection passed")
           PY
+      - name: Process hierarchy fixture and reconciliation
+        run: |
+          python3 - <<'PY'
+          import json,subprocess,os
+          exe="target/debug/gc-system"
+          with subprocess.Popen(["/usr/bin/sleep","15"]) as child:
+              try:
+                  s=json.loads(subprocess.check_output([exe,"process","tree","--json"]))
+                  rows={r["pid"]:r for r in s["rows"]}
+                  assert len(rows)==len(s["rows"])
+                  assert rows[child.pid]["observed_parent_pid"]==os.getpid()
+                  assert rows[child.pid]["depth"]==rows[os.getpid()]["depth"]+1
+                  assert sum(g["process_count"] for g in s["groups"])==len(rows)
+                  assert all(r["observed_parent_pid"] is None or (r["observed_parent_pid"] in rows and rows[r["observed_parent_pid"]]["depth"]+1==r["depth"]) for r in rows.values())
+                  assert subprocess.run([exe,"process","tree"],capture_output=True).returncode==2
+                  print("Hierarchy fixture and reconciliation passed")
+              finally:
+                  child.terminate(); child.wait()
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -192,7 +211,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native eleven-view interaction and diagnostics qualification
+      - name: Native twelve-view interaction and hierarchy qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
