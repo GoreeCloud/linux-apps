@@ -16,6 +16,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Shared Rust inventory library
+        run: |
+          cargo fmt --manifest-path ../../libs/package-inventory/Cargo.toml --check
+          cargo clippy --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline --all-targets -- -D warnings
+          cargo test --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline
       - run: cargo fmt --check
       - run: cargo clippy --locked --offline --all-targets -- -D warnings
       - run: cargo test --locked --offline

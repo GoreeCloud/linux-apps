@@ -55,9 +55,13 @@ def main():
     require(commit == args.commit, "Commit identity mismatch")
     # Verify every committed project source blob against the working tree.
     listing = command(["git", "-C", str(repo), "ls-tree", "-r", args.commit,
-                       "--", "apps/uninstaller", ".github/workflows/uninstaller.yml"],
+                       "--", "apps/uninstaller", "libs/package-inventory",
+                       ".github/workflows/uninstaller.yml"],
                       capture_output=True).stdout.splitlines()
     require(len(listing) >= 10, "Incomplete committed source")
+    paths = {row.split("\t", 1)[1] for row in listing}
+    require({"libs/package-inventory/Cargo.toml", "libs/package-inventory/Cargo.lock",
+             "libs/package-inventory/src/lib.rs"} <= paths, "Shared package library absent")
     for row in listing:
         meta, name = row.split("\t", 1)
         mode, kind, oid = meta.split()

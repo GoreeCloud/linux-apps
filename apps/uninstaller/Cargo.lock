@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "gc-package-inventory"
+version = "0.1.0-dev.1"
+
+[[package]]
 name = "gc-uninstaller"
-version = "0.1.0-dev.12"
+version = "0.1.0-dev.13"
+dependencies = [
+ "gc-package-inventory",
+]
