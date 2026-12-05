@@ -115,6 +115,194 @@ fn snap(output: &str) -> Result<Vec<Entry>, &'static str> {
     unique(rows)
 }
 
+// Fixed native-distribution candidates. Do not query foreign tool databases,
+// user-selected roots, or a privileged process. Unsupported layouts fail closed.
+fn os_id(raw: &str) -> Option<&str> {
+    let mut result = None;
+    for line in raw.lines() {
+        if let Some(value) = line.strip_prefix("ID=") {
+            if result.is_some() {
+                return None;
+            }
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                .unwrap_or(value);
+            if !token(value, 64) {
+                return None;
+            }
+            result = Some(value);
+        }
+    }
+    result
+}
+
+fn native_os() -> Option<String> {
+    let mut raw = String::new();
+    std::fs::File::open("/etc/os-release")
+        .ok()?
+        .take(16385)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() > 16384 {
+        return None;
+    }
+    os_id(&raw).map(str::to_owned)
+}
+
+fn unprivileged() -> bool {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    let mut uid = status.lines().filter_map(|s| s.strip_prefix("Uid:"));
+    let Some(line) = uid.next() else {
+        return false;
+    };
+    let fields: Vec<_> = line.split_whitespace().collect();
+    uid.next().is_none()
+        && fields.len() == 4
+        && fields
+            .iter()
+            .all(|v| v.parse::<u32>().is_ok_and(|n| n != 0))
+        && fields.iter().all(|v| *v == fields[0])
+}
+
+fn safe_db_object(path: &str, directory: bool) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    !m.file_type().is_symlink()
+        && m.uid() == 0
+        && m.mode() & 0o022 == 0
+        && if directory {
+            m.is_dir()
+        } else {
+            m.is_file() && m.len() > 0
+        }
+}
+
+fn version_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+~-^".contains(&b))
+}
+
+fn rpm_rows(output: &str) -> Result<Vec<Entry>, &'static str> {
+    let mut rows = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<_> = line.split('\t').collect();
+        let [name, arch, epoch, version, release] = parts.as_slice() else {
+            return Err("invalid RPM columns");
+        };
+        let epoch_num = epoch.parse::<u32>().map_err(|_| "invalid RPM epoch")?;
+        if !token(name, 255)
+            || !(token(arch, 64) || (*name == "gpg-pubkey" && *arch == "(none)"))
+            || epoch_num.to_string() != *epoch
+            || !version_token(version)
+            || !version_token(release)
+        {
+            return Err("invalid RPM identity");
+        }
+        let arch = if *arch == "(none)" { "Unknown" } else { *arch };
+        rows.push(Entry {
+            id: format!("rpm:system:{name}:{arch}:{epoch}:{version}:{release}"),
+            name: (*name).into(),
+            arch: arch.into(),
+            version: format!("{epoch}:{version}-{release}"),
+            source: "rpm",
+            scope: "system",
+            revision: format!("{epoch}:{version}-{release}"),
+        });
+        if rows.len() > ROW_LIMIT {
+            return Err("excessive RPM rows");
+        }
+    }
+    unique(rows)
+}
+
+fn pacman_rows(output: &str) -> Result<Vec<Entry>, &'static str> {
+    let mut rows = Vec::new();
+    for line in output.lines() {
+        let Some((name, version)) = line.split_once(' ') else {
+            return Err("invalid Pacman columns");
+        };
+        let (epoch_ok, release) = match version.split_once(':') {
+            Some((e, v)) => (e.parse::<u32>().is_ok_and(|n| n.to_string() == e), v),
+            None => (true, version),
+        };
+        if !token(name, 255)
+            || !epoch_ok
+            || !version_token(release)
+            || !release.contains('-')
+            || version.len() > 255
+        {
+            return Err("invalid Pacman identity");
+        }
+        rows.push(Entry {
+            id: format!("pacman:system:{name}"),
+            name: name.into(),
+            arch: "Unknown".into(),
+            version: version.into(),
+            source: "pacman",
+            scope: "system",
+            revision: version.into(),
+        });
+        if rows.len() > ROW_LIMIT {
+            return Err("excessive Pacman rows");
+        }
+    }
+    unique(rows)
+}
+
+fn native_query(source: &str, distro: Option<&str>) -> Result<Vec<Entry>, State> {
+    let (tool, applicable) = match source {
+        "rpm" => ("/usr/bin/rpm", distro == Some("fedora")),
+        "pacman" => ("/usr/bin/pacman", distro == Some("arch")),
+        _ => return Err(State::Unavailable),
+    };
+    if !Path::new(tool).is_file() {
+        return Err(State::NotInstalled);
+    }
+    if !applicable || !unprivileged() {
+        return Err(State::Unavailable);
+    }
+    match source {
+        "rpm"
+            if safe_db_object("/usr/lib/sysimage/rpm", true)
+                && safe_db_object("/usr/lib/sysimage/rpm/rpmdb.sqlite", false) =>
+        {
+            run(
+                tool,
+                &[
+                    "--noplugins",
+                    "--dbpath",
+                    "/usr/lib/sysimage/rpm",
+                    "-qa",
+                    "--qf",
+                    "%{NAME}\\t%{ARCH}\\t%{EPOCHNUM}\\t%{VERSION}\\t%{RELEASE}\\n",
+                ],
+                Some("/"),
+            )
+            .and_then(|s| rpm_rows(&s).map_err(|_| State::Unavailable))
+        }
+        "pacman"
+            if safe_db_object("/var/lib/pacman", true)
+                && safe_db_object("/var/lib/pacman/local", true) =>
+        {
+            run(
+                tool,
+                &["--config", "/dev/null", "--dbpath", "/var/lib/pacman", "-Q"],
+                None,
+            )
+            .and_then(|s| pacman_rows(&s).map_err(|_| State::Unavailable))
+        }
+        _ => Err(State::Unavailable),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum State {
     Observed,
@@ -255,6 +443,16 @@ pub fn catalog() -> String {
         &mut rows,
         &mut statuses,
     );
+    let distro = native_os();
+    for source in ["rpm", "pacman"] {
+        append(
+            source,
+            "system",
+            native_query(source, distro.as_deref()),
+            &mut rows,
+            &mut statuses,
+        );
+    }
     format!("{{\"schema_version\":1,\"kind\":\"application_catalog\",\"complete_for_all_sources\":false,\"execution_allowed\":false,\"sources\":[{}],\"rows\":[{}]}}",statuses.join(","),rows.join(","))
 }
 
@@ -318,5 +516,72 @@ mod tests {
         assert!(rows.is_empty());
         assert!(sources[0].contains("\"count\":null"));
         assert!(sources[0].contains("\"state\":\"unavailable\""));
+    }
+
+    #[test]
+    fn distro_gate_is_exact_and_refuses_ambiguous_ids() {
+        assert_eq!(
+            os_id("ID=zorin\nID_LIKE=\"ubuntu debian\"\n"),
+            Some("zorin")
+        );
+        assert_eq!(os_id("ID=\"fedora\"\n"), Some("fedora"));
+        assert_eq!(os_id("ID=arch\nID=fedora\n"), None);
+        assert_eq!(os_id("ID=../arch\n"), None);
+        assert!(native_query("rpm", Some("zorin")).is_err());
+        assert!(native_query("pacman", Some("zorin")).is_err());
+    }
+
+    #[test]
+    fn rpm_catalog_preserves_full_nevra() {
+        let rows = rpm_rows("sample\tx86_64\t0\t1.0~rc1\t2.fc42\nsample\tx86_64\t1\t1.0\t2.fc42\nsample\ti686\t1\t1.0\t2.fc42\n").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "rpm:system:sample:x86_64:0:1.0~rc1:2.fc42");
+        assert_ne!(rows[1].id, rows[2].id);
+        assert!(rows[0].json().contains("\"preview_supported\":false"));
+        assert!(rpm_rows("").unwrap().is_empty());
+        assert!(rpm_rows("gpg-pubkey\t(none)\t0\tabc\t123\n").is_ok());
+    }
+
+    #[test]
+    fn rpm_rejects_bad_or_duplicate_rows() {
+        let row = "sample\tx86_64\t0\t1.0\t1\n";
+        assert!(rpm_rows(&format!("{row}{row}")).is_err());
+        for bad in [
+            "../x\tx86_64\t0\t1\t1",
+            "x\tarch\t-1\t1\t1",
+            "x\tarch\t00\t1\t1",
+            "x\tarch\t0\t1:2\t1",
+            "x\tarch\t0\t1\t1\tmore",
+            "x\t(none)\t0\t1\t1",
+            "\n",
+        ] {
+            assert!(rpm_rows(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pacman_identity_and_unknown_arch() {
+        let rows = pacman_rows("sample 1:2.0-3\nother 1.0-1\n").unwrap();
+        assert_eq!(rows[0].id, "pacman:system:sample");
+        assert_eq!(rows[0].arch, "Unknown");
+        assert_eq!(rows[0].version, "1:2.0-3");
+        assert!(rows[0].json().contains("\"protected_or_uncertain\":true"));
+        assert!(pacman_rows("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn pacman_rejects_bad_or_duplicate_rows() {
+        for bad in [
+            "x 1-1\nx 2-1",
+            "../x 1-1",
+            "x 1-1 extra",
+            "x 1:2:3-1",
+            "x -1:2-1",
+            "x 1",
+            "x  1-1",
+            "\n",
+        ] {
+            assert!(pacman_rows(bad).is_err(), "{bad}");
+        }
     }
 }
