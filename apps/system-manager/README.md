@@ -55,3 +55,7 @@ Qt Quick 6.12.0 exact baseline; Qt C++ asynchronous bridge invokes only the adja
 ## Native visual refinement
 
 Screenshot-led correction uses pinned GC UI semantic/neutral tokens, original glyphs from GC UI, fixed sidebar header/footer and grouped scrolling navigation, 44px action targets, focus-visible controls, responsive 720×480, 1050×700 and 1150×740 checks. CPU gets per-core meters and an unweighted mean of available samples; Memory includes total/available and a derived total-minus-available measure; process table separates PID, CPU meter and direct read-only inspector. Preserve all existing workflows. Optional self-test-only `--capture-preview` saves four aggregate/synthetic window renders in a private temporary directory on the local host; no process rows or personal folder paths captured, no network transmission. No official icon or visual acceptance claim; physical review remains open.
+
+## Official desktop icon
+
+Founder approved Pulse Frame December 5, 2026. Use the byte-identical [canonical SVG](https://github.com/GoreeCloud/brand-assets/blob/aa71881d307b204d62d0257a23db2f6b37e637bf/products/system-manager/app-icon.svg) (SHA-256 3069fb4c7d7d70cf5e0c051a6ad295cf9de180af98290b8c72179e4a5f2e358c). Pass its absolute path using `-DGC_SYSTEM_ICON=/absolute/path/app-icon.svg` at CMake configure. The application embeds and verifies the exact source and tests actual pixmaps at 16/32/48/128 px via `--verify-icon` and self-test. Art rights remain separate from the MIT source-code license; no new public copyright or trademark grant. No Stable claim.
