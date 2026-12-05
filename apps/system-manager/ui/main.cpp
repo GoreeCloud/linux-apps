@@ -238,6 +238,29 @@ int main(int argc,char **argv) {
             if(!QMetaObject::invokeMethod(root,"navigationGeometryOk",Q_RETURN_ARG(QVariant,geometryOk)) || !geometryOk.toBool()){
                 qWarning("Desktop qualification failed: navigation geometry/glyph"); app.exit(1); return;
             }
+            if(pages.at(step)=="Storage") {
+                QVariant fixtureOk;
+                if(!QMetaObject::invokeMethod(root,"storageFixtureOk",Q_RETURN_ARG(QVariant,fixtureOk)) ||
+                   !fixtureOk.toBool() || !selectorOk("storageKindSelector","All devices")){
+                    qWarning("Desktop qualification failed: storage capacity comparison/filter"); app.exit(1);return;
+                }
+                const auto rows=bridge.data().value("rows").toList();
+                if(root->property("storageVisible").toList().size()!=rows.size()){
+                    qWarning("Desktop qualification failed: storage count"); app.exit(1);return;
+                }
+                if(!rows.isEmpty()){
+                    root->setProperty("storageSelected",rows.first().toMap().value("name"));
+                    if(root->property("storageDetail").isNull()){
+                        qWarning("Desktop qualification failed: storage selection"); app.exit(1);return;
+                    }
+                    root->setProperty("storageQuery","zz_no_matching_block_7cb4e3");
+                    if(!root->property("storageVisible").toList().isEmpty() ||
+                       !root->property("storageSelected").toString().isEmpty()){
+                        qWarning("Desktop qualification failed: stale storage selection"); app.exit(1);return;
+                    }
+                    root->setProperty("storageQuery","");
+                }
+            }
             if(pages.at(step)=="Processes") {
                 if(!selectorOk("processSortSelector","Memory")){
                     qWarning("Desktop qualification failed: process selector label/width"); app.exit(1);return;
@@ -372,7 +395,8 @@ int main(int argc,char **argv) {
                 }
             }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
+                poll.stop();
+                QTimer::singleShot(350,&app,[&]{ qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, storage filter/selection/scale, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); }); return;
             }
             root->setProperty("darkMode",step%2==0 || (capturePreview && pages.at(step)=="CPU"));
             root->setProperty("width",step%3==0 ? 720 : step%3==1 ? 1050 : 1150);
