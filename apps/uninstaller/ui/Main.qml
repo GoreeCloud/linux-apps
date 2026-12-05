@@ -32,7 +32,7 @@ ApplicationWindow {
     readonly property var filtered: {
         const q=query.trim().toLowerCase()
         let result=backend.rows.filter(r => (!q || (r.id+" "+r.version+" "+r.source+" "+r.scope).toLowerCase().includes(q))
-                   && (sourceIndex===0 || r.source===["","dpkg","flatpak","snap"][sourceIndex])
+                   && (sourceIndex===0 || r.source===["","dpkg","flatpak","snap","rpm","pacman"][sourceIndex])
                    && (filterIndex===0 || (filterIndex===1 ? !r.protected_or_uncertain : r.protected_or_uncertain)))
         if(sortIndex===1) result.sort((a,b) => (b.installed_kib ?? -1)-(a.installed_kib ?? -1) || a.id.localeCompare(b.id))
         return result
@@ -66,7 +66,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 4
                 Label { text: "Uninstaller"; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
-                Label { text: "Local software · dpkg, Flatpak and Snap"; color: window.muted }
+                Label { text: "Local software · five package sources"; color: window.muted }
             }
             Switch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
             Button {
@@ -112,7 +112,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             ComboBox {
                 Layout.preferredWidth: 135
-                model: ["All sources","dpkg","Flatpak","Snap"]
+                model: ["All sources","dpkg","Flatpak","Snap","RPM","Pacman"]
                 currentIndex: window.sourceIndex
                 onActivated: window.sourceIndex=currentIndex
                 Accessible.name: "Filter package source"
