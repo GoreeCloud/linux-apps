@@ -87,13 +87,13 @@ public:
         expectedKind="process_inspect";
         launch("Inspector",{"process","inspect",QString::number(value),"--json"});
     }
-    Q_INVOKABLE void scanFolder(const QUrl &url) {
+    Q_INVOKABLE void scanFolder(const QUrl &url,bool mapped) {
         if(active || !url.isLocalFile() || !url.host().isEmpty()) return;
         const auto path=url.toLocalFile();
         if(!QDir::isAbsolutePath(path) || path.size()>4096 || path.contains(QChar::Null)) return;
         expectedKind="directory_scan";
         values.clear();
-        launch("Analysis",{"storage","scan",path,"--json"});
+        launch("Analysis",{"storage",mapped ? "map" : "scan",path,"--json"});
     }
     Q_INVOKABLE void previewCleaner() {
         if(active) return;
@@ -148,6 +148,11 @@ int main(int argc,char **argv) {
         QFile file(fixture.filePath("sample"));
         if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
         file.close();
+        QDir dir(fixture.path());
+        if(!dir.mkpath("alpha/nested")) return 1;
+        QFile nested(fixture.filePath("alpha/nested/sample"));
+        if(!nested.open(QIODevice::WriteOnly) || nested.write("defg",4)!=4) return 1;
+        nested.close();
         QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Services","Startup","Diagnostics"};
         int step=0;
         QTimer poll;
@@ -169,9 +174,31 @@ int main(int argc,char **argv) {
                 root->setProperty("processSort",1);
             }
             if(pages.at(step)=="Analysis" &&
-               (bridge.data().value("logical_bytes").toLongLong()!=3 ||
-                bridge.data().value("unique_files").toInt()!=1 || bridge.data().value("partial").toBool() || bridge.data().value("filesystem").toMap().value("total_bytes").toLongLong()<=0 || bridge.data().value("size_buckets").toList().size()!=4)) {
+               (bridge.data().value("logical_bytes").toLongLong()!=7 ||
+                bridge.data().value("unique_files").toInt()!=2 || bridge.data().value("partial").toBool() || bridge.data().value("filesystem").toMap().value("total_bytes").toLongLong()<=0 || bridge.data().value("size_buckets").toList().size()!=4)) {
                 qWarning("Desktop qualification failed: scan result"); app.exit(1); return;
+            }
+            if(pages.at(step)=="Analysis") {
+                const auto groups=bridge.data().value("map_groups").toList();
+                int folder=-1;
+                qlonglong logical=0,allocated=0;
+                for(qsizetype i=0;i<groups.size();i++){
+                    const auto g=groups[i].toMap();
+                    logical+=g.value("logical_bytes").toLongLong();
+                    allocated+=g.value("allocated_bytes").toLongLong();
+                    if(g.value("kind").toString()=="folder") folder=int(i);
+                }
+                if(groups.size()!=2 || folder<0 || logical!=7 || allocated!=bridge.data().value("allocated_bytes").toLongLong()) {
+                    qWarning("Desktop qualification failed: map reconciliation"); app.exit(1); return;
+                }
+                root->setProperty("mapLogical",true);
+                if(root->property("mapRects").toList().size()!=2 ||
+                   !QMetaObject::invokeMethod(root,"chooseMapGroup",Q_ARG(QVariant,QVariant(folder))) ||
+                   root->property("mapLevel").toInt()!=folder) {
+                    qWarning("Desktop qualification failed: map drill-down"); app.exit(1); return;
+                }
+                QMetaObject::invokeMethod(root,"mapBack");
+                root->setProperty("mapLogical",false);
             }
             if(pages.at(step)=="Cleaner" &&
                (bridge.data().value("kind").toString()!="clean_preview" ||
@@ -222,7 +249,7 @@ int main(int argc,char **argv) {
                 root->setProperty("failedOnly",false);
             }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: fourteen views, process filter/hierarchy/inspection, synthetic scan, isolated cleaner preview, hardware/network, services/startup and diagnostics"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: fourteen views, process filter/hierarchy/inspection, synthetic scan/map drill-down, isolated cleaner preview, hardware/network, services/startup and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
@@ -230,7 +257,7 @@ int main(int argc,char **argv) {
                 app.exit(1);return;
             }
             if(pages.at(step)=="Inspector") bridge.inspectProcess(QString::number(QCoreApplication::applicationPid()));
-            if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()));
+            if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()),true);
             if(pages.at(step)=="Cleaner") {
                 // Self-test only: route the explicit preview into the disposable fixture.
                 qputenv("XDG_CACHE_HOME",fixture.path().toUtf8());

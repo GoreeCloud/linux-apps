@@ -195,6 +195,41 @@ jobs:
               assert subprocess.run([exe,*args,"--json"],capture_output=True).returncode==2
           print("Service scope and mutation-rejection checks passed")
           PY
+      - name: Opt-in folder map accounting and label safety
+        run: |
+          python3 - <<'PY'
+          import pathlib,tempfile,subprocess,json,os
+          exe=str(pathlib.Path("target/debug/gc-system").resolve())
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)
+              (p/"alpha"/"nested").mkdir(parents=True)
+              (p/"beta").mkdir()
+              (p/'hostile"\\name\n').mkdir()
+              os.mkdir(os.fsencode(d)+b"/bad\xff")
+              (p/"alpha"/"nested"/"private-file").write_bytes(b"x"*8192)
+              (p/"beta"/"private-other").write_bytes(b"x"*16384)
+              (p/"private-direct").write_bytes(b"x"*4096)
+              os.link(p/"beta"/"private-other",p/"alpha"/"duplicate")
+              os.symlink("/etc",p/"unsafe")
+              def run(mode): return json.loads(subprocess.check_output([exe,"storage",mode,d,"--json"]))
+              s=run("map")
+              def check(rows,total):
+                  for k in ("files","logical_bytes","allocated_bytes"): assert sum(r[k] for r in rows)==total[k]
+                  assert len(rows)<=14
+                  for r in rows:
+                      assert all(ord(c)>=32 for c in r["label"])
+                      if r["children"] is not None: check(r["children"],r)
+              check(s["map_groups"],dict(s,files=s["unique_files"]))
+              assert s["map_version"]==1 and s["unique_files"]==3 and s["logical_bytes"]==28672
+              assert s["duplicate_hardlinks"]==1 and s["symlinks_skipped"]==1 and not s["partial"]
+              assert any('hostile"\\name' in r["label"] for r in s["map_groups"])
+              assert any('bad\ufffd'==r["label"] for r in s["map_groups"])
+              assert all(x not in json.dumps(s) for x in ("private-file","private-other","private-direct","/etc",d))
+              assert "map_groups" not in run("scan")
+              assert subprocess.run([exe,"storage","map","/","--json"],capture_output=True).returncode==1
+              assert subprocess.run([exe,"storage","map",d],capture_output=True).returncode==2
+              print("Folder map accounting and label safety passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -231,7 +266,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native fourteen-view interaction and service qualification
+      - name: Native fourteen-view interaction and storage map qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software

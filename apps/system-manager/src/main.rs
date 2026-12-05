@@ -1,7 +1,7 @@
 use gc_system::collect;
 use std::process::ExitCode;
 
-const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system diagnose --json\n  gc-system services list --json\n  gc-system startup status --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system --version\n  gc-system --help";
+const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system diagnose --json\n  gc-system services list --json\n  gc-system startup status --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system storage map /absolute/owned/directory --json\n  gc-system --version\n  gc-system --help";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
     if json {
         args.pop();
     }
-    if let ["storage", "scan", path] = args
+    if let ["storage", mode @ ("scan" | "map"), path] = args
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
@@ -34,7 +34,12 @@ fn main() -> ExitCode {
             eprintln!("Scan requires --json.");
             return ExitCode::from(2);
         }
-        match gc_system::scan::scan(std::path::Path::new(path)) {
+        let result = if *mode == "map" {
+            gc_system::scan::map(std::path::Path::new(path))
+        } else {
+            gc_system::scan::scan(std::path::Path::new(path))
+        };
+        match result {
             Ok(result) => {
                 println!("{}", result.json());
                 return ExitCode::SUCCESS;
