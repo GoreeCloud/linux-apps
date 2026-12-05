@@ -18,6 +18,18 @@
 #include <QVariantList>
 #include <QDebug>
 #include <unistd.h>
+#include <array>
+
+// Linux /proc/self/exe identifies the running image, not the invocation alias.
+static QString runningImageDirectory() {
+    std::array<char,4096> path{};
+    const auto n=::readlink("/proc/self/exe",path.data(),path.size());
+    if(n<=0 || static_cast<size_t>(n)>=path.size()) return {};
+    const auto image=QFile::decodeName(QByteArray(path.data(),n));
+    const QFileInfo info(image);
+    if(!info.isAbsolute() || !info.isFile() || info.isSymLink() || info.fileName()!="goreecloud-uninstaller") return {};
+    return info.absolutePath();
+}
 
 class Backend final : public QObject {
     Q_OBJECT
@@ -33,16 +45,16 @@ class Backend final : public QObject {
 public:
     Backend() {
         timer.setSingleShot(true);
-        connect(&timer, &QTimer::timeout, this, [this] { failed=true; child.kill(); });
+        connect(&timer, &QTimer::timeout, this, [this] { failureReason="The local inspection timed out. Retry when the system is less busy."; failed=true; child.kill(); });
         connect(&child, &QProcess::readyReadStandardOutput, this, &Backend::drain);
         connect(&child, &QProcess::readyReadStandardError, this, [this]{ child.readAllStandardError(); });
         connect(&child, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
-            if(e==QProcess::FailedToStart) fail();
+            if(e==QProcess::FailedToStart) { failureReason="The installed inspection engine could not start."; fail(); }
         });
         connect(&child, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int code, QProcess::ExitStatus status) {
             timer.stop(); drain();
-            if(failed || code!=0 || status!=QProcess::NormalExit) { fail(); return; }
+            if(failed || code!=0 || status!=QProcess::NormalExit) { if(failureReason.isEmpty()) failureReason="The local inspection engine refused the request or exited unexpectedly."; fail(); return; }
             QJsonParseError parse;
             const auto doc=QJsonDocument::fromJson(buffer,&parse);
             const auto o=doc.object();
@@ -191,7 +203,7 @@ signals:
 private:
     void drain() {
         const auto bytes=child.readAllStandardOutput();
-        if(bytes.size()>limit-buffer.size()) { failed=true; child.kill(); }
+        if(bytes.size()>limit-buffer.size()) { failureReason="The inspection output exceeded the safety limit."; failed=true; child.kill(); }
         else buffer+=bytes;
     }
     void fail() {
@@ -199,20 +211,25 @@ private:
         if(expected=="application_catalog") { inventory.clear(); observations.clear(); launcherEvidence.clear(); }
         if(expected=="system_launcher_evidence") launcherEvidence.clear();
         if(expected=="system_service_evidence") serviceEvidence.clear();
-        active=false; message="Read-only operation unavailable or refused. Refresh and review again.";
+        active=false; message=failureReason.isEmpty() ? "The inspection response did not meet the safety contract. Refresh and review again." : failureReason;
         emit changed();
     }
     void launch(const QString &kind,const QStringList &args) {
         expected=kind;
-        const auto executable=QCoreApplication::applicationDirPath()+"/gc-uninstaller";
+        failureReason.clear();
+        const auto directory=runningImageDirectory();
+        const auto executable=directory+"/gc-uninstaller";
         const QFileInfo info(executable);
-        if(::geteuid()==0 || !info.isFile() || !info.isExecutable() || info.isSymLink()) { fail(); return; }
+        if(::geteuid()==0 || directory.isEmpty() || !info.isFile() || !info.isExecutable() || info.isSymLink()) {
+            failureReason="The matching local inspection engine is missing or unsafe. Repair the development installation.";
+            fail(); return;
+        }
         failed=false; active=true; message.clear(); buffer.clear(); emit changed();
         QProcessEnvironment env;
         env.insert("PATH","/usr/bin:/bin"); env.insert("LC_ALL","C"); env.insert("HOME",QDir::homePath());
         child.setProcessEnvironment(env);
         child.setProgram(executable); child.setArguments(args);
-        child.setWorkingDirectory(QCoreApplication::applicationDirPath());
+        child.setWorkingDirectory(directory);
         timer.start(kind=="application_catalog"?30000:28000);
         child.start(QIODevice::ReadOnly);
     }
@@ -222,7 +239,7 @@ private:
     QByteArray buffer;
     QVariantList inventory,observations;
     QVariantMap result,fileEvidence,dependencyEvidence,launcherEvidence,serviceEvidence;
-    QString expected,target,message;
+    QString expected,target,message,failureReason;
     bool active=false,failed=false;
 };
 
@@ -300,7 +317,8 @@ int main(int argc,char **argv) {
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool()
                    || r.value("target").toMap().value("id").toString()!=selected
                    || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
-                phase=4; backend.inspectLaunchers();
+                phase=4;
+                if(!QMetaObject::invokeMethod(root,"openApplications")) { qWarning("Application dialog invocation failed"); app.exit(1); return; }
             } else if(phase==4) {
                 const auto apps=backend.launchers();
                 const bool expectRefusal=app.arguments().contains("--expect-launcher-refusal");
@@ -308,7 +326,18 @@ int main(int argc,char **argv) {
                     if(backend.error().isEmpty() || !apps.isEmpty() || root->property("launcherCount").toInt()!=0) { qWarning("Expected unsafe launcher refusal"); app.exit(1); return; }
                     qInfo("Unsafe launcher environment refusal passed");
                 } else if(!backend.error().isEmpty() || apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1) { qWarning("Launcher evidence qualification failed: error=%d rows=%d matched=%d ui=%d",!backend.error().isEmpty(),apps.value("row_count").toInt(),apps.value("matched_count").toInt(),root->property("launcherCount").toInt()); app.exit(1); return; }
-                phase=5; backend.inspectServices();
+                if(!root->property("applicationDialogVisible").toBool()) { qWarning("Application dialog not visible"); app.exit(1); return; }
+                if(!expectRefusal) {
+                    const int visible=root->property("filteredLauncherCount").toInt();
+                    root->setProperty("launcherQuery","zz_gc_no_match_7c1a");
+                    if(root->property("filteredLauncherCount").toInt()!=0) { app.exit(1); return; }
+                    root->setProperty("launcherQuery","");
+                    if(root->property("filteredLauncherCount").toInt()!=visible) { app.exit(1); return; }
+                    qInfo("Application dialog: %d records, %d default candidates",apps.value("row_count").toInt(),visible);
+                }
+                QMetaObject::invokeMethod(root,"closeApplications");
+                phase=5;
+                if(!QMetaObject::invokeMethod(root,"openServices")) { qWarning("Service dialog invocation failed"); app.exit(1); return; }
             } else {
                 const auto services=backend.services();
                 if(!backend.error().isEmpty() || services.isEmpty() || services.value("control_allowed").toBool() || services.value("row_count").toInt()!=root->property("serviceCount").toInt()) { qWarning("Service evidence qualification failed"); app.exit(1); return; }
@@ -317,6 +346,10 @@ int main(int argc,char **argv) {
                     if(root->property("filteredServiceCount").toInt()!=0) { app.exit(1); return; }
                     root->setProperty("serviceQuery","");
                 }
+                if(!root->property("serviceDialogVisible").toBool()) { qWarning("Service dialog not visible"); app.exit(1); return; }
+                qInfo("Service dialog: %d records",services.value("row_count").toInt());
+                qInfo("Inventory: %lld entries",static_cast<long long>(backend.rows().size()));
+                QMetaObject::invokeMethod(root,"closeServices");
                 poll.stop();
                 qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, filesystem metadata, dependency evidence, launcher qualification, service evidence, protected refusal and APT preview");
                 app.exit(0);

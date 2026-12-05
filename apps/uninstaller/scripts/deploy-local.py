@@ -120,15 +120,22 @@ def main():
     (release / "RELEASE.json").chmod(0o600)
     before = digest(Path("/var/lib/dpkg/status"))
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
-    log = release / "qualification.log"
-    with log.open("w") as out:
-        command([str(release / NAMES[1]), "--self-test"], env=env, timeout=100,
-                stdout=out, stderr=subprocess.STDOUT)
-    log.chmod(0o600)
-    output = log.read_text()
-    require("Desktop self-test passed:" in output and not re.search(
-        r"QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop",
-        output, re.I), "Staged GUI qualification failed")
+    def qualify(executable, log):
+        with log.open("w") as out:
+            command([str(executable), "--self-test"], env=env, timeout=100,
+                    stdout=out, stderr=subprocess.STDOUT)
+        log.chmod(0o600)
+        output = log.read_text()
+        require("Desktop self-test passed:" in output and not re.search(
+            r"QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop",
+            output, re.I), "GUI entrypoint qualification failed")
+
+    # Reproduce the desktop-menu alias layout before replacing the current pointer.
+    with tempfile.TemporaryDirectory(dir=root, prefix="qualification-alias-") as directory:
+        alias = Path(directory)
+        for name in NAMES:
+            (alias / name).symlink_to(release / name)
+        qualify(alias / NAMES[1], release / "qualification.log")
     require(before == digest(Path("/var/lib/dpkg/status")), "Package database changed during qualification")
     new_target = "releases/" + release.name
     # Check and create only our named entrypoints; never replace unrelated files.
@@ -168,9 +175,24 @@ def main():
         for path in reversed(created):
             path.unlink()
         raise
-    require(current.resolve() == release.resolve(), "Promotion readback failed")
-    for name in NAMES:
-        require(digest(current / name) == metadata["sha256"][name], "Installed hash mismatch")
+    try:
+        require(current.resolve() == release.resolve(), "Promotion readback failed")
+        for name in NAMES:
+            require(digest(current / name) == metadata["sha256"][name], "Installed hash mismatch")
+        qualify(links[1][0], release / "installed-entrypoint.log")
+        require(before == digest(Path("/var/lib/dpkg/status")), "Package database changed during qualification")
+    except BaseException:
+        require(current.is_symlink() and os.readlink(current) == new_target,
+                "Current pointer changed; manual rollback required")
+        if previous:
+            rollback = root / (".rollback-" + str(os.getpid()))
+            rollback.symlink_to(previous)
+            os.replace(rollback, current)
+        else:
+            current.unlink()
+            for path in reversed(created):
+                path.unlink()
+        raise
     print(json.dumps({"status": "DEPLOYED", "path": str(current), **metadata}))
 
 

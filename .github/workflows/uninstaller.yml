@@ -213,7 +213,10 @@ jobs:
             args+=(--expect-launcher-refusal)
             echo "Qualifying unsafe launcher directory refusal"
           fi
-          timeout 95s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" --self-test "${args[@]}" >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
+          mkdir -m 700 "$RUNNER_TEMP/uninstaller-alias"
+          ln -s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" "$RUNNER_TEMP/uninstaller-alias/goreecloud-uninstaller"
+          ln -s "$RUNNER_TEMP/uninstaller-ui/gc-uninstaller" "$RUNNER_TEMP/uninstaller-alias/gc-uninstaller"
+          timeout 95s "$RUNNER_TEMP/uninstaller-alias/goreecloud-uninstaller" --self-test "${args[@]}" >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
           cat "$RUNNER_TEMP/ui.log"
           grep -F "Desktop self-test passed" "$RUNNER_TEMP/ui.log"
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/ui.log"

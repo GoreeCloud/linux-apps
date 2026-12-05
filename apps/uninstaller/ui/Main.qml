@@ -25,6 +25,110 @@ ApplicationWindow {
     readonly property color line: theme["outline-soft"]
     readonly property color selection: brand["brand-container"]
     readonly property color accent: brand.brand
+    readonly property int radiusSmall: parseInt(designTokens.radius.sm)
+    readonly property int radiusMedium: parseInt(designTokens.radius.md)
+    readonly property int radiusLarge: parseInt(designTokens.radius.lg)
+    readonly property color tonal: theme["surface-tonal"]
+    component GcButton: Button {
+        id: control
+        property bool primary: false
+        implicitHeight: 42
+        leftPadding: 14; rightPadding: 14
+        font.weight: Font.Medium
+        opacity: enabled ? 1 : 0.55
+        contentItem: Text {
+            text: control.text; font: control.font
+            color: control.primary ? window.brand["on-brand"] : window.ink
+            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            radius: window.radiusMedium
+            color: control.primary ? window.accent : (control.checked || control.down ? window.selection : control.hovered ? window.tonal : window.surface)
+            border.width: control.activeFocus ? 2 : 1
+            border.color: control.activeFocus ? window.theme["focus-ring"] : (control.primary ? window.accent : window.line)
+        }
+    }
+    component GcTextField: TextField {
+        id: field
+        implicitHeight: 44
+        leftPadding: 16; rightPadding: 16
+        color: window.ink; placeholderTextColor: window.muted
+        selectionColor: window.accent; selectedTextColor: window.brand["on-brand"]
+        background: Rectangle {
+            radius: window.radiusMedium; color: window.surface
+            border.width: field.activeFocus ? 2 : 1
+            border.color: field.activeFocus ? window.accent : window.line
+        }
+    }
+    component GcComboBox: ComboBox {
+        id: combo
+        implicitHeight: 44; leftPadding: 14; rightPadding: 30
+        font.weight: Font.Medium
+        background: Rectangle {
+            radius: window.radiusMedium; color: combo.down || combo.hovered ? window.tonal : window.surface
+            border.width: combo.activeFocus ? 2 : 1
+            border.color: combo.activeFocus ? window.accent : window.line
+        }
+        contentItem: Text {
+            text: combo.displayText; font: combo.font; color: window.ink
+            verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+        }
+        indicator: Text {
+            x: combo.width-width-13; y: (combo.height-height)/2
+            text: "⌄"; color: window.muted; font.pixelSize: 17
+        }
+        popup.background: Rectangle {
+            radius: window.radiusMedium; color: window.surface; border.color: window.line
+        }
+    }
+    component GcCheckBox: CheckBox {
+        id: check
+        implicitHeight: 36
+        indicator: Rectangle {
+            x: check.leftPadding; y: (check.height-height)/2
+            width: 22; height: 22; radius: 7
+            color: check.checked ? window.accent : window.surface
+            border.width: check.activeFocus ? 2 : 1
+            border.color: check.activeFocus ? window.accent : window.line
+            Text { anchors.centerIn: parent; text: check.checked ? "✓" : ""; color: window.brand["on-brand"]; font.weight: Font.Bold }
+        }
+    }
+    component GcSwitch: Switch {
+        id: toggle
+        implicitHeight: 40
+        indicator: Rectangle {
+            x: toggle.leftPadding; y: (toggle.height-height)/2
+            width: 42; height: 24; radius: 12
+            color: toggle.checked ? window.accent : window.tonal
+            border.color: toggle.activeFocus ? window.accent : window.line
+            Rectangle {
+                width: 18; height: 18; radius: 9
+                x: toggle.checked ? parent.width-width-3 : 3; y: 3
+                color: toggle.checked ? window.brand["on-brand"] : window.muted
+            }
+        }
+    }
+    component GcDialog: Dialog {
+        id: panel
+        padding: 20
+        background: Rectangle {
+            radius: window.radiusLarge; color: window.surface
+            border.color: window.line
+        }
+        header: Label {
+            text: panel.title; color: window.ink; font.pixelSize: 21
+            font.weight: Font.DemiBold; padding: 20; bottomPadding: 10
+        }
+        footer: Item {
+            implicitHeight: 62
+            GcButton {
+                anchors.right: parent.right; anchors.rightMargin: 20
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Close"; onClicked: panel.close()
+            }
+        }
+    }
     readonly property var selected: backend.rows.find(r => r.id === selectedId) || ({})
     readonly property var plan: backend.preview.target && backend.preview.target.id === selectedId ? backend.preview : ({})
     readonly property var fileEvidence: backend.evidence.target && backend.evidence.target.id === selectedId ? backend.evidence : ({})
@@ -68,21 +172,20 @@ ApplicationWindow {
         selectedId=id
         backend.clearPreview()
     }
-    Dialog {
+    GcDialog {
         id: serviceDialog
         title: "System services"
         modal: true
         anchors.centerIn: parent
         width: Math.min(window.width-48,760)
         height: Math.min(window.height-48,600)
-        standardButtons: Dialog.Close
         ColumnLayout {
             anchors.fill: parent; spacing: 8
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: "Read-only system services, sockets and timers. Package candidates are records, not verified effective owners. No service controls." }
             RowLayout {
                 Layout.fillWidth: true
-                TextField { Layout.fillWidth: true; placeholderText: "Search unit, state or package"; text: window.serviceQuery; onTextEdited: window.serviceQuery=text; Accessible.name: "Search system services" }
-                ComboBox { model: ["All units","Services","Sockets","Timers"]; currentIndex: window.serviceType; onActivated: window.serviceType=currentIndex; Accessible.name: "Filter system unit type" }
+                GcTextField { Layout.fillWidth: true; placeholderText: "Search unit, state or package"; text: window.serviceQuery; onTextEdited: window.serviceQuery=text; Accessible.name: "Search system services" }
+                GcComboBox { model: ["All units","Services","Sockets","Timers"]; currentIndex: window.serviceType; onActivated: window.serviceType=currentIndex; Accessible.name: "Filter system unit type" }
             }
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: backend.busy ? "Reading system unit records…" : (backend.error || window.filteredServiceCount+" of "+window.serviceCount+" units · files: "+(backend.services.unit_files_state || "unknown")+" · runtime: "+(backend.services.runtime_state || "unknown")+" · ownership: "+(backend.services.ownership_state || "unknown")) }
             ListView {
@@ -105,20 +208,19 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    GcDialog {
         id: appDialog
         title: "System applications"
         modal: true
         anchors.centerIn: parent
         width: Math.min(window.width-48,680)
         height: Math.min(window.height-48,580)
-        standardButtons: Dialog.Close
         ColumnLayout {
             anchors.fill: parent
             spacing: 8
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: "System desktop-entry evidence only. No application will be launched. User and other package sources are not scanned." }
-            TextField { Layout.fillWidth: true; placeholderText: "Search name, package or category"; text: window.launcherQuery; onTextEdited: window.launcherQuery=text; Accessible.name: "Search system applications" }
-            CheckBox { text: "Include hidden and desktop-restricted entries"; checked: window.showAllLaunchers; onToggled: window.showAllLaunchers=checked }
+            GcTextField { Layout.fillWidth: true; placeholderText: "Search name, package or category"; text: window.launcherQuery; onTextEdited: window.launcherQuery=text; Accessible.name: "Search system applications" }
+            GcCheckBox { text: "Include hidden and desktop-restricted entries"; checked: window.showAllLaunchers; onToggled: window.showAllLaunchers=checked }
             Label { Layout.fillWidth: true; color: window.muted; text: backend.busy ? "Reading system launcher records…" : (backend.error || window.filteredLaunchers.length+" of "+window.launcherCount+" recorded launchers") }
             ListView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
@@ -140,34 +242,50 @@ ApplicationWindow {
             }
         }
     }
+    readonly property bool applicationDialogVisible: appDialog.visible
+    readonly property bool serviceDialogVisible: serviceDialog.visible
+    readonly property int filteredLauncherCount: filteredLaunchers.length
+    function openApplications() {
+        if(backend.busy) return
+        launcherQuery=""; showAllLaunchers=false
+        appDialog.open(); backend.inspectLaunchers()
+    }
+    function openServices() {
+        if(backend.busy) return
+        serviceQuery=""; serviceType=0
+        serviceDialog.open(); backend.inspectServices()
+    }
+    function closeApplications() { appDialog.close() }
+    function closeServices() { serviceDialog.close() }
     Component.onCompleted: backend.refresh()
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 24
-        spacing: 12
+        spacing: 10
         RowLayout {
             Layout.fillWidth: true
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
-                Label { text: "Uninstaller"; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
-                Label { text: "Local software · five package sources"; color: window.muted }
+                Label { text: "Uninstaller"; font.pixelSize: 32; font.weight: Font.DemiBold; color: window.ink }
+                Label { text: backend.busy ? "Reading local software…" : backend.rows.length ? backend.rows.length.toLocaleString(Qt.locale())+" installed entries" : "Local software inventory"; color: window.muted; font.pixelSize: 13 }
             }
-            Button {
+            GcButton {
                 text: "Applications"
                 enabled: !backend.busy
-                onClicked: { window.launcherQuery=""; window.showAllLaunchers=false; appDialog.open(); backend.inspectLaunchers() }
+                onClicked: window.openApplications()
                 Accessible.name: "Inspect system graphical applications"
             }
-            Button {
+            GcButton {
                 text: "Services"
                 enabled: !backend.busy
-                onClicked: { window.serviceQuery=""; window.serviceType=0; serviceDialog.open(); backend.inspectServices() }
+                onClicked: window.openServices()
                 Accessible.name: "Inspect system services"
             }
-            Switch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
-            Button {
-                text: "Refresh"
+            GcSwitch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
+            GcButton {
+                text: backend.busy ? "Reading…" : "Refresh"
+                primary: true
                 enabled: !backend.busy
                 onClicked: { window.selectedId=""; backend.refresh() }
                 Accessible.name: "Refresh installed packages"
@@ -182,7 +300,7 @@ ApplicationWindow {
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
         RowLayout {
             Layout.fillWidth: true
-            TextField {
+            GcTextField {
                 Layout.fillWidth: true
                 placeholderText: "Search packages or versions"
                 text: window.query
@@ -190,14 +308,14 @@ ApplicationWindow {
                 maximumLength: 128
                 Accessible.name: "Search installed packages"
             }
-            ComboBox {
+            GcComboBox {
                 Layout.preferredWidth: 170
                 model: ["All entries","APT reviewable","Protected / uncertain"]
                 currentIndex: window.filterIndex
                 onActivated: window.filterIndex=currentIndex
                 Accessible.name: "Filter package protection"
             }
-            ComboBox {
+            GcComboBox {
                 Layout.preferredWidth: 112
                 model: ["Name","Size"]
                 currentIndex: window.sortIndex
@@ -207,14 +325,14 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true
-            ComboBox {
+            GcComboBox {
                 Layout.preferredWidth: 135
                 model: ["All sources","dpkg","Flatpak","Snap","RPM","Pacman"]
                 currentIndex: window.sourceIndex
                 onActivated: window.sourceIndex=currentIndex
                 Accessible.name: "Filter package source"
             }
-            Label { Layout.fillWidth: true; text: window.visibleCount+" of "+backend.rows.length+" entries"; color: window.muted }
+            Label { Layout.fillWidth: true; text: backend.error.length && !backend.rows.length ? "Inventory unavailable" : window.visibleCount+" of "+backend.rows.length+" entries"; color: window.muted }
             Label { text: backend.busy ? "Reading local state…" : "Read-only"; color: window.muted }
         }
         Label {
@@ -278,7 +396,7 @@ ApplicationWindow {
                         }
                     }
                 }
-                Label { visible: window.visibleCount===0 && !backend.busy; text: "No matching packages"; color: window.muted }
+                Label { visible: window.visibleCount===0 && !backend.busy; text: backend.error.length ? "Inventory could not be loaded — use Refresh to retry." : "No matching packages"; color: window.muted; Layout.fillWidth: true; wrapMode: Text.WordWrap }
             }
             Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: window.line }
             ScrollView {
@@ -312,8 +430,9 @@ ApplicationWindow {
                             }
                         }
                         Label { visible: !!window.selected.protected_or_uncertain; text: window.selected.source==="dpkg" ? "Protected or uncertain — simulation blocked." : "Inventory only — native removal preview not qualified for this source."; color: window.theme.warning; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-                        Button {
+                        GcButton {
                             text: "Preview removal"
+                            primary: true
                             Layout.fillWidth: true
                             enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg" && !window.selected.protected_or_uncertain
                             onClicked: backend.simulate(window.selectedId)
@@ -346,14 +465,14 @@ ApplicationWindow {
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
                         Label { text: "DeepScan · recorded paths"; color: window.ink; font.weight: Font.DemiBold }
-                        Button {
+                        GcButton {
                             text: "Inspect package manifest"
                             Layout.fillWidth: true
                             enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
                             onClicked: backend.scan(window.selectedId,false)
                             Accessible.name: "Inspect package file records without reading files"
                         }
-                        Button {
+                        GcButton {
                             text: "Observe system file metadata"
                             Layout.fillWidth: true
                             enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
@@ -386,7 +505,7 @@ ApplicationWindow {
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
                         Label { text: "Dependency intelligence"; color: window.ink; font.weight: Font.DemiBold }
-                        Button {
+                        GcButton {
                             text: "Inspect relationships"
                             Layout.fillWidth: true
                             enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
@@ -401,8 +520,8 @@ ApplicationWindow {
                         RowLayout {
                             visible: !!window.dependencyEvidence.kind
                             Layout.fillWidth: true
-                            Button { text: "Direct"; checkable: true; checked: !window.reverseRelations; onClicked: window.reverseRelations=false; Layout.fillWidth: true }
-                            Button { text: "Reverse"; checkable: true; checked: window.reverseRelations; onClicked: window.reverseRelations=true; Layout.fillWidth: true }
+                            GcButton { text: "Direct"; checkable: true; checked: !window.reverseRelations; onClicked: window.reverseRelations=false; Layout.fillWidth: true }
+                            GcButton { text: "Reverse"; checkable: true; checked: window.reverseRelations; onClicked: window.reverseRelations=true; Layout.fillWidth: true }
                         }
                         ListView {
                             visible: !!window.dependencyEvidence.kind

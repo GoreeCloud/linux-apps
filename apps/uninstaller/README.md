@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.9. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.10. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -65,3 +65,7 @@ Further qualify the APT preview across representative distributions; require man
 ## Local development deployment
 
 After reviewing the exact commit and passing local build and CI qualification, use `python3 apps/uninstaller/scripts/deploy-local.py --commit FULL_SHA --build-dir /absolute/path/to/qualified/ui-build` from the repository root. The installer verifies committed source blobs, stages both executables in a private versioned release directory, verifies copies and repeats the offscreen self-test before switching the current symlink. It refuses unrelated files or root execution, retains the previous release, adds per-user CLI and desktop entrypoints, and does not download or build code. This is a developer channel, not an official signed release. Existing Qt SDK is retained.
+
+## Installed launch-path qualification
+
+The native backend resolves the actual Linux running image via /proc/self/exe; only its exact regular sibling CLI is accepted, not a CLI symlink or PATH lookup. An invocation alias can no longer redirect sibling resolution. Qualification runs through an alias with both GUI and CLI symlinks, and deployment checks the installed entrypoint after promotion with rollback on failure. Native rounded controls reuse the checked-in GoreeCloud UI semantic and radius tokens. No execution authorization.
