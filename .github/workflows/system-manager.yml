@@ -20,6 +20,8 @@ jobs:
         run: rustc --version && cargo --version
       - name: Formatting
         run: cargo fmt --check
+      - name: Verify system OpenSSL build dependency
+        run: pkg-config --modversion libcrypto && test -f /usr/include/openssl/sha.h
       - name: Offline tests
         run: cargo test --locked --offline
       - name: Static lint
@@ -260,6 +262,40 @@ jobs:
               assert (u/"override.desktop").read_text()=="[Desktop Entry]\nHidden=true\n"
               print("Desktop autostart precedence and read-only fixture passed")
           PY
+      - name: Bounded duplicate hash accounting and privacy fixtures
+        run: |
+          python3 - <<'PY'
+          import tempfile,pathlib,os,json,subprocess
+          exe=str(pathlib.Path("target/debug/gc-system").resolve())
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)
+              for name,content in [('private-a',b'abc'),('private-b',b'abc'),('private-c',b'abc'),('same-size-different',b'abd'),('unique',b'longer'),('pair-a',b'xy'),('pair-b',b'xy'),('empty',b'')]: (p/name).write_bytes(content)
+              (p/'hardlink').hardlink_to(p/'private-a');(p/'link').symlink_to('/etc/passwd')
+              with (p/'large').open('wb') as f: f.truncate(4194305)
+              os.mkfifo(p/'fifo')
+              before={f.name:(f.lstat().st_ino,f.lstat().st_size,f.lstat().st_mtime_ns,f.lstat().st_atime_ns) for f in p.iterdir()}
+              raw=subprocess.check_output([exe,'storage','duplicates',d,'--json'],text=True)
+              s=json.loads(raw)
+              assert s['kind']=='duplicate_inventory' and s['algorithm']=='sha256' and s['operations_supported'] is False
+              assert s['groups']==[{'group':1,'file_bytes':3,'copies':3,'redundant_logical_bytes':6},{'group':2,'file_bytes':2,'copies':2,'redundant_logical_bytes':2}]
+              assert s['duplicate_files']==5 and s['redundant_logical_bytes']==8 and s['hashed_files']==6 and s['bytes_read']==16
+              assert s['hardlinks_skipped']==1 and s['symlinks_skipped']==1 and s['excluded_files_or_special']==3 and not s['partial']
+              assert all(n not in raw for n in ('private-a','private-b','pair-a','same-size-different',d,'ba7816bf'))
+              assert before=={f.name:(f.lstat().st_ino,f.lstat().st_size,f.lstat().st_mtime_ns,f.lstat().st_atime_ns) for f in p.iterdir()}
+              for args,rc in [(['storage','duplicates','/','--json'],1),(['storage','duplicates',d],2),(['storage','duplicates',str(p/'link'),'--json'],1),(['storage','duplicates','delete',d,'--json'],2)]: assert subprocess.run([exe,*args],capture_output=True).returncode==rc
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)
+              for i in range(18):
+                  with (p/f"fixture-{i}").open("wb") as f: f.truncate(4*1024*1024)
+              s=json.loads(subprocess.check_output([exe,"storage","duplicates",d,"--json"]))
+              assert s["partial"] and s["bytes_read"]<=64*1024*1024 and s["hashed_files"]<=16
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)
+              for i in range(260): (p/f"fixture-{i}").write_bytes(b"abc")
+              s=json.loads(subprocess.check_output([exe,"storage","duplicates",d,"--json"]))
+              assert s["partial"] and s["eligible_files"]<=256 and s["hashed_files"]<=256
+          print("Duplicate inventory accounting, privacy and bounds passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -267,7 +303,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Build dependency-free Rust CLI
+      - name: Verify system OpenSSL build dependency
+        run: pkg-config --modversion libcrypto && test -f /usr/include/openssl/sha.h
+      - name: Build Rust CLI with system libcrypto
         working-directory: apps/system-manager
         run: cargo build --release --locked --offline
       - name: Install runner-only Qt dependencies
@@ -296,7 +334,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native fifteen-view interaction and desktop startup qualification
+      - name: Native sixteen-view interaction and duplicate qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software

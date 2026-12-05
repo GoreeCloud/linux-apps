@@ -3,6 +3,7 @@ pub mod autostart;
 mod capacity;
 pub mod clean;
 pub mod diagnostics;
+pub mod duplicates;
 pub mod extended;
 pub mod hardware;
 pub mod scan;
