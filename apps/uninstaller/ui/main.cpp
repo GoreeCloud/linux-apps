@@ -29,6 +29,7 @@ class Backend final : public QObject {
     Q_PROPERTY(QVariantMap evidence READ evidence NOTIFY changed)
     Q_PROPERTY(QVariantMap dependencies READ dependencies NOTIFY changed)
     Q_PROPERTY(QVariantMap launchers READ launchers NOTIFY changed)
+    Q_PROPERTY(QVariantMap services READ services NOTIFY changed)
 public:
     Backend() {
         timer.setSingleShot(true);
@@ -53,6 +54,14 @@ public:
                 if(!o.value("rows").isArray() || !o.value("sources").isArray() || o.value("complete_for_all_sources")!=QJsonValue(false) || o.value("execution_allowed")!=QJsonValue(false)) { fail(); return; }
                 observations=o.value("sources").toArray().toVariantList();
                 inventory=o.value("rows").toArray().toVariantList();
+            } else if(expected=="system_service_evidence") {
+                if(o.value("execution_allowed")!=QJsonValue(false) || o.value("control_allowed")!=QJsonValue(false) || o.value("complete_for_all_units")!=QJsonValue(false) || o.value("scope").toString()!="system" || !o.value("rows").isArray() || o.value("row_count").toInt(-1)!=o.value("rows").toArray().size()) { fail(); return; }
+                for(const auto &key:QStringList{"unit_files_state","runtime_state","ownership_state"}) if(!QStringList{"observed","unavailable"}.contains(o.value(key).toString())) { fail(); return; }
+                for(const auto &row:o.value("rows").toArray()) {
+                    auto r=row.toObject();
+                    if(!r.value("unit").isString() || r.value("control_allowed")!=QJsonValue(false) || r.value("effective_owner_verified")!=QJsonValue(false) || (!r.value("package_candidates").isNull() && !r.value("package_candidates").isArray())) { fail(); return; }
+                }
+                serviceEvidence=o.toVariantMap();
             } else if(expected=="system_launcher_evidence") {
                 if(o.value("execution_allowed")!=QJsonValue(false) || o.value("launch_allowed")!=QJsonValue(false) || o.value("complete_for_all_launchers")!=QJsonValue(false) || o.value("user_directories_scanned")!=QJsonValue(false) || !o.value("rows").isArray() || o.value("row_count").toInt(-1)!=o.value("rows").toArray().size()) { fail(); return; }
                 for(const auto &row:o.value("rows").toArray()) {
@@ -111,6 +120,12 @@ public:
     QVariantMap evidence() const { return fileEvidence; }
     QVariantMap dependencies() const { return dependencyEvidence; }
     QVariantMap launchers() const { return launcherEvidence; }
+    QVariantMap services() const { return serviceEvidence; }
+    Q_INVOKABLE void inspectServices() {
+        if(active) return;
+        serviceEvidence.clear();
+        launch("system_service_evidence", {"services","list","--format","json"});
+    }
     Q_INVOKABLE void inspectLaunchers() {
         if(active) return;
         launcherEvidence.clear();
@@ -118,7 +133,7 @@ public:
     }
     Q_INVOKABLE void refresh() {
         if(active) return;
-        inventory.clear(); observations.clear(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear(); launcherEvidence.clear(); target.clear();
+        inventory.clear(); observations.clear(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear(); launcherEvidence.clear(); serviceEvidence.clear(); target.clear();
         launch("application_catalog", {"apps","catalog","--format","json"});
     }
     Q_INVOKABLE void clearPreview() {
@@ -183,6 +198,7 @@ private:
         timer.stop(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear();
         if(expected=="application_catalog") { inventory.clear(); observations.clear(); launcherEvidence.clear(); }
         if(expected=="system_launcher_evidence") launcherEvidence.clear();
+        if(expected=="system_service_evidence") serviceEvidence.clear();
         active=false; message="Read-only operation unavailable or refused. Refresh and review again.";
         emit changed();
     }
@@ -205,7 +221,7 @@ private:
     QTimer timer;
     QByteArray buffer;
     QVariantList inventory,observations;
-    QVariantMap result,fileEvidence,dependencyEvidence,launcherEvidence;
+    QVariantMap result,fileEvidence,dependencyEvidence,launcherEvidence,serviceEvidence;
     QString expected,target,message;
     bool active=false,failed=false;
 };
@@ -285,19 +301,28 @@ int main(int argc,char **argv) {
                    || r.value("target").toMap().value("id").toString()!=selected
                    || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
                 phase=4; backend.inspectLaunchers();
-            } else {
+            } else if(phase==4) {
                 const auto apps=backend.launchers();
                 const bool expectRefusal=app.arguments().contains("--expect-launcher-refusal");
                 if(expectRefusal) {
                     if(backend.error().isEmpty() || !apps.isEmpty() || root->property("launcherCount").toInt()!=0) { qWarning("Expected unsafe launcher refusal"); app.exit(1); return; }
                     qInfo("Unsafe launcher environment refusal passed");
                 } else if(!backend.error().isEmpty() || apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1) { qWarning("Launcher evidence qualification failed: error=%d rows=%d matched=%d ui=%d",!backend.error().isEmpty(),apps.value("row_count").toInt(),apps.value("matched_count").toInt(),root->property("launcherCount").toInt()); app.exit(1); return; }
+                phase=5; backend.inspectServices();
+            } else {
+                const auto services=backend.services();
+                if(!backend.error().isEmpty() || services.isEmpty() || services.value("control_allowed").toBool() || services.value("row_count").toInt()!=root->property("serviceCount").toInt()) { qWarning("Service evidence qualification failed"); app.exit(1); return; }
+                if(services.value("unit_files_state").toString()=="observed" && services.value("row_count").toInt()>0) {
+                    root->setProperty("serviceQuery","zz_gc_no_match_7c1a");
+                    if(root->property("filteredServiceCount").toInt()!=0) { app.exit(1); return; }
+                    root->setProperty("serviceQuery","");
+                }
                 poll.stop();
-                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, filesystem metadata, dependency evidence, launcher qualification, protected refusal and APT preview");
+                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, filesystem metadata, dependency evidence, launcher qualification, service evidence, protected refusal and APT preview");
                 app.exit(0);
             }
         });
-        QTimer::singleShot(65000,&app,[&]{ qWarning("Desktop self-test deadline, phase %d",phase); app.exit(1); });
+        QTimer::singleShot(85000,&app,[&]{ qWarning("Desktop self-test deadline, phase %d",phase); app.exit(1); });
         poll.start(100);
         return app.exec();
     }

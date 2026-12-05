@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.8. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.9. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -14,6 +14,7 @@ cargo test --locked --offline
 target/debug/gc-uninstaller --version
 target/debug/gc-uninstaller apps list --format json
 target/debug/gc-uninstaller apps catalog --format json
+target/debug/gc-uninstaller services list --format json
 target/debug/gc-uninstaller apps launchers --format json
 target/debug/gc-uninstaller dependencies <installed-name:architecture> --format json
 target/debug/gc-uninstaller scan <installed-name:architecture> --format json
@@ -40,6 +41,10 @@ Use `gc-uninstaller scan NAME:ARCH --observe-system --format json`. Linux x86-64
 
 Opt-in system desktop-entry metadata from regular root-owned, non-writable files in /usr/share/applications only; bounded reads, no symlinks, main-section Name, Categories, theme icon name, visibility/restriction flags, exact dpkg ownership-record matching. No Exec interpretation, launching, icon file decoding, user directory scan, desktop visibility resolution or guaranteed exclusive file ownership. Hidden/restricted rows excluded by default from the native Applications dialog; selecting a matched row inspects its package. Unmatched records remain inspection-only. User, Flatpak/Snap exports and other OS launchers are not covered.
 
+## Service intelligence
+
+Read-only systemd system service/socket/timer file and loaded-state inventory using fixed bounded systemctl queries; independent source states distinguish unavailable from empty. Exact unit basename associations from dpkg records under /usr/lib/systemd/system and /lib/systemd/system are candidates only; aliases, overrides, effective ownership, user services, logs, PIDs, ports, runtime dependencies and service control are not qualified. The desktop Services dialog filters by unit type and search; uniquely associated installed package candidates can be inspected. No start/stop/enable/disable or daemon reload.
+
 ## Native desktop candidate
 
 Qt Quick 6.12.0 workspace with searchable, sortable package list, protected filtering, details and opt-in removal simulation. Unprivileged asynchronous fixed-command bridge validates JSON, selected identity and non-execution flags. Offline GC UI alpha token snapshot. Build after the Rust release binary:
@@ -56,3 +61,7 @@ Native visual, accessibility, distro and packaging gates remain. No install or r
 ## Next gates
 
 Further qualify the APT preview across representative distributions; require manager locks, complete protected resource policy, typed authorization, recovery, and disposable-VM tests before any mutation. Qualify draft RPM/Pacman inventory on native distributions; add AppImage adapters and qualify Flatpak/Snap dependency previews, native desktop acceptance, DeepScan, services, recovery, and MIPS qualification. No release or installation claimed.
+
+## Local development deployment
+
+After reviewing the exact commit and passing local build and CI qualification, use `python3 apps/uninstaller/scripts/deploy-local.py --commit FULL_SHA --build-dir /absolute/path/to/qualified/ui-build` from the repository root. The installer verifies committed source blobs, stages both executables in a private versioned release directory, verifies copies and repeats the offscreen self-test before switching the current symlink. It refuses unrelated files or root execution, retains the previous release, adds per-user CLI and desktop entrypoints, and does not download or build code. This is a developer channel, not an official signed release. Existing Qt SDK is retained.

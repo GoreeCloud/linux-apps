@@ -33,6 +33,11 @@ ApplicationWindow {
     readonly property int directDependencyCount: (dependencyEvidence.direct || []).length
     readonly property int reverseDependencyCount: (dependencyEvidence.reverse || []).length
     property bool reverseRelations: false
+    property string serviceQuery: ""
+    property int serviceType: 0
+    readonly property int serviceCount: (backend.services.rows || []).length
+    readonly property var filteredServices: (backend.services.rows || []).filter(r => (serviceType===0 || r.unit.endsWith(["",".service",".socket",".timer"][serviceType])) && (r.unit+" "+(r.unit_file_state || "")+" "+(r.active_state || "")+" "+(r.package_candidates || []).join(" ")).toLowerCase().includes(serviceQuery.trim().toLowerCase()))
+    readonly property int filteredServiceCount: filteredServices.length
     readonly property int launcherCount: (backend.launchers.rows || []).length
     property bool showAllLaunchers: false
     property string launcherQuery: ""
@@ -62,6 +67,43 @@ ApplicationWindow {
         if(backend.busy) return
         selectedId=id
         backend.clearPreview()
+    }
+    Dialog {
+        id: serviceDialog
+        title: "System services"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(window.width-48,760)
+        height: Math.min(window.height-48,600)
+        standardButtons: Dialog.Close
+        ColumnLayout {
+            anchors.fill: parent; spacing: 8
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: "Read-only system services, sockets and timers. Package candidates are records, not verified effective owners. No service controls." }
+            RowLayout {
+                Layout.fillWidth: true
+                TextField { Layout.fillWidth: true; placeholderText: "Search unit, state or package"; text: window.serviceQuery; onTextEdited: window.serviceQuery=text; Accessible.name: "Search system services" }
+                ComboBox { model: ["All units","Services","Sockets","Timers"]; currentIndex: window.serviceType; onActivated: window.serviceType=currentIndex; Accessible.name: "Filter system unit type" }
+            }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: backend.busy ? "Reading system unit records…" : (backend.error || window.filteredServiceCount+" of "+window.serviceCount+" units · files: "+(backend.services.unit_files_state || "unknown")+" · runtime: "+(backend.services.runtime_state || "unknown")+" · ownership: "+(backend.services.ownership_state || "unknown")) }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                model: window.filteredServices
+                ScrollBar.vertical: ScrollBar {}
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: ListView.view.width; height: 78
+                    enabled: !backend.busy && !!modelData.package_candidates && modelData.package_candidates.length===1 && backend.rows.some(p=>p.id===modelData.package_candidates[0])
+                    Accessible.name: modelData.unit+", "+(modelData.active_state || "runtime unknown")
+                    onClicked: { serviceDialog.close(); window.choose(modelData.package_candidates[0]) }
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Label { Layout.fillWidth: true; text: modelData.unit; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink; font.weight: Font.DemiBold }
+                        Label { Layout.fillWidth: true; text: (modelData.unit_file_state || "file state unknown")+" · "+(modelData.load_state || "load unknown")+" · "+(modelData.active_state || "runtime unknown")+(modelData.sub_state ? " / "+modelData.sub_state : ""); textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted }
+                        Label { Layout.fillWidth: true; text: modelData.package_candidates ? "Package candidates: "+modelData.package_candidates.join(", ") : "Package association unknown"; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
+                    }
+                }
+            }
+        }
     }
     Dialog {
         id: appDialog
@@ -116,6 +158,12 @@ ApplicationWindow {
                 enabled: !backend.busy
                 onClicked: { window.launcherQuery=""; window.showAllLaunchers=false; appDialog.open(); backend.inspectLaunchers() }
                 Accessible.name: "Inspect system graphical applications"
+            }
+            Button {
+                text: "Services"
+                enabled: !backend.busy
+                onClicked: { window.serviceQuery=""; window.serviceType=0; serviceDialog.open(); backend.inspectServices() }
+                Accessible.name: "Inspect system services"
             }
             Switch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
             Button {

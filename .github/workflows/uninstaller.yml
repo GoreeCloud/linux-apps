@@ -155,6 +155,21 @@ jobs:
           assert before==open("/var/lib/dpkg/status","rb").read()
           print("Bounded filesystem metadata contract passed")
           PYTEST
+      - name: Read-only system service evidence contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          r=json.loads(subprocess.check_output([exe,"services","list","--format","json"]))
+          assert r["kind"]=="system_service_evidence" and r["scope"]=="system" and r["row_count"]==len(r["rows"])
+          assert not r["execution_allowed"] and not r["control_allowed"] and not r["complete_for_all_units"]
+          assert all(r[k] in ("observed","unavailable") for k in ("unit_files_state","runtime_state","ownership_state"))
+          assert all(not x["control_allowed"] and not x["effective_owner_verified"] for x in r["rows"])
+          assert subprocess.run([exe,"services","stop","demo.service","--format","json"],capture_output=True).returncode==2
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("Read-only system service evidence contract passed")
+          PYTEST
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -198,7 +213,7 @@ jobs:
             args+=(--expect-launcher-refusal)
             echo "Qualifying unsafe launcher directory refusal"
           fi
-          timeout 75s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" --self-test "${args[@]}" >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
+          timeout 95s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" --self-test "${args[@]}" >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
           cat "$RUNNER_TEMP/ui.log"
           grep -F "Desktop self-test passed" "$RUNNER_TEMP/ui.log"
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/ui.log"

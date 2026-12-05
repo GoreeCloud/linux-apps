@@ -2,7 +2,7 @@
 use gc_uninstaller::{inventory, list_json, preflight, resolve};
 
 const HELP: &str = "GoreeCloud Uninstaller (read-only development preview)\n\
-  gc-uninstaller apps list [--format json]\n  gc-uninstaller apps catalog --format json\n  gc-uninstaller apps launchers --format json\n  gc-uninstaller scan NAME[:ARCH] [--observe-system] --format json\n  gc-uninstaller dependencies NAME[:ARCH] --format json\n\
+  gc-uninstaller apps list [--format json]\n  gc-uninstaller apps catalog --format json\n  gc-uninstaller apps launchers --format json\n  gc-uninstaller services list --format json\n  gc-uninstaller scan NAME[:ARCH] [--observe-system] --format json\n  gc-uninstaller dependencies NAME[:ARCH] --format json\n\
   gc-uninstaller apps inspect NAME[:ARCH] [--format json]\n\
   gc-uninstaller remove NAME[:ARCH] --dry-run [--format json]\n\
   gc-uninstaller --version\n\
@@ -25,6 +25,7 @@ fn run(args: &[String]) -> Result<(), String> {
         ["scan", id] if json => println!("{}", gc_uninstaller::deepscan::inspect(id)?),
         ["dependencies", id] if json => println!("{}", gc_uninstaller::dependencies::inspect(id)?),
         ["apps", "launchers"] if json => println!("{}", gc_uninstaller::launchers::inspect()?),
+        ["services", "list"] if json => println!("{}", gc_uninstaller::services::inspect()?),
         ["apps", "list"] => {
             let items = inventory()?;
             if json {

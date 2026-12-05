@@ -5,6 +5,7 @@ pub mod deepscan;
 pub mod dependencies;
 mod fs_evidence;
 pub mod launchers;
+pub mod services;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
