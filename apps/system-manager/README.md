@@ -1,6 +1,6 @@
 # GoreeCloud System Manager
 
-0.1.0-dev foundation candidate. Native Linux desktop product under development; this increment implements a Rust read-only engine and CLI, not the Qt Quick desktop application.
+0.1.0-dev.1 foundation candidate. Native Linux desktop product under development; this increment implements a Rust read-only engine and CLI, not the Qt Quick desktop application.
 
 Build with existing Rust 1.85+ on Linux: `cargo test --locked --offline`, `cargo build --locked --offline` from this component. Run `target/debug/gc-system --help`, `target/debug/gc-system status --json`, `target/debug/gc-system cpu status`, or `target/debug/gc-system memory status`.
 
@@ -71,3 +71,7 @@ The Storage workspace uses the existing read-only `gc-system storage list --json
 ## Root and owned-home filesystem usage
 
 Existing `gc-system storage list --json` schema version 1 now has an additive `filesystems` object with fixed root/home rows, state, allowlisted filesystem type and nullable capacity. Uses the existing checked x86_64 glibc descriptor-based statvfs accounting, bounded mountinfo, conservative local-filesystem-type preflight, no-follow descriptor walk for owned HOME, same nonzero caller UID, and descriptor mount-ID reconciliation. Unknown, remote-type, overlay, automount and stacked ancestor mounts are excluded conservatively; mount races and network-backed block devices cannot be ruled out by filesystem type. No mount paths, mount sources, identifiers, file content or arguments exported. HOME may be absent/unowned/symlinked or unsupported; home on the exact root mount gets a same-mount state without duplicate capacity. Free minus available is not necessarily a fixed privileged reservation. Separate mounts may share backing storage; never sum them. GUI retains the existing Devices view and adds a scrollable Filesystem usage view, not a complete mount/partition inventory. The GUI bridge timeout remains; CLI statvfs can block on a failing filesystem. No mount/unmount, root, or destructive operations. Tests cover bounded parsing, escaping, unsupported/stacked mount preflight, nullable results, accounting and native view selection; laptop root matched Python statvfs and home was the same mount.
+
+## Opt-in package summary candidate
+
+`gc-system packages summary --json` uses the shared, dependency-free `gc-package-inventory` Rust crate and its fixed Linux `local-collect` feature. It reports counts/status for user/system Flatpak applications, active Snap revisions, and guarded native RPM/Pacman queries. It deliberately excludes dpkg/APT until their existing Uninstaller collector can be shared, and does not report package names, versions, paths or raw diagnostics. Observed zero is distinct from unavailable or not installed (null count). No total or complete-inventory claim, no privileged collection or transaction API, no periodic polling, no package mutation. The command is explicitly opt-in and queries are bounded by the shared collector's per-query limits. Native Fedora/Arch database qualification and desktop presentation remain pending.
