@@ -76,7 +76,11 @@ public:
                 if(o.value("target").toObject().value("id").toString()!=target || o.value("execution_allowed")!=QJsonValue(false) || o.value("residual_scan_performed")!=QJsonValue(false) || o.value("personal_data_scanned")!=QJsonValue(false) || !o.value("rows").isArray() || !o.value("categories").isObject() || o.value("path_count").toInt(-1)!=o.value("rows").toArray().size()) { fail(); return; }
                 for(const auto &row:o.value("rows").toArray()) {
                     auto r=row.toObject();
-                    if(r.value("cleanup_allowed")!=QJsonValue(false) || r.value("existence_verified")!=QJsonValue(false) || r.value("exclusive_ownership_verified")!=QJsonValue(false) || !r.value("path").isString()) { fail(); return; }
+                    if(r.value("cleanup_allowed")!=QJsonValue(false) || r.value("exclusive_ownership_verified")!=QJsonValue(false) || !r.value("path").isString()) { fail(); return; }
+                    if(o.value("system_metadata_requested")==QJsonValue(true)) {
+                        auto m=r.value("filesystem_observation").toObject();
+                        if(m.value("cleanup_allowed")!=QJsonValue(false) || !m.value("state").isString() || r.value("existence_verified")!=QJsonValue(m.value("state").toString()=="observed")) { fail(); return; }
+                    } else if(o.value("system_metadata_requested")!=QJsonValue(false) || r.value("existence_verified")!=QJsonValue(false) || !r.value("filesystem_observation").isNull()) { fail(); return; }
                 }
                 fileEvidence=o.toVariantMap();
             } else {
@@ -134,7 +138,7 @@ public:
         target=id;
         launch("package_dependency_evidence", {"dependencies",id,"--format","json"});
     }
-    Q_INVOKABLE void scan(const QString &id) {
+    Q_INVOKABLE void scan(const QString &id, bool observeSystem=false) {
         if(active) return;
         fileEvidence.clear();
         static const QRegularExpression identity(QStringLiteral("\\A[a-z0-9][a-z0-9+.-]{1,254}:[a-z0-9][a-z0-9-]{0,63}\\z"));
@@ -145,7 +149,10 @@ public:
         }
         if(!allowed) { message="Package manifest inspection is available only for known dpkg packages."; emit changed(); return; }
         target=id;
-        launch("package_file_evidence", {"scan",id,"--format","json"});
+        QStringList args{"scan",id};
+        if(observeSystem) args << "--observe-system";
+        args << "--format" << "json";
+        launch("package_file_evidence", args);
     }
     Q_INVOKABLE void simulate(const QString &id) {
         if(active) return;
@@ -261,31 +268,36 @@ int main(int argc,char **argv) {
                 }
                 if(selected.isEmpty()) { app.exit(1); return; }
                 root->setProperty("selectedId",selected);
-                phase=1; backend.scan(selected);
+                phase=1; backend.scan(selected,true);
             } else if(phase==1) {
                 const auto r=backend.evidence();
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool() || r.value("personal_data_scanned").toBool() || r.value("target").toMap().value("id").toString()!=selected || r.value("rows").toList().isEmpty()) { app.exit(1); return; }
-                if(root->property("fileEvidenceCount").toInt()!=r.value("rows").toList().size()) { app.exit(1); return; }
+                if(!r.value("system_metadata_requested").toBool() || root->property("fileEvidenceCount").toInt()!=r.value("rows").toList().size()) { app.exit(1); return; }
                 phase=2; backend.inspectDependencies(selected);
             } else if(phase==2) {
                 const auto r=backend.dependencies();
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool() || r.value("solver_verified").toBool() || r.value("target").toMap().value("id").toString()!=selected || r.value("direct").toList().isEmpty()) { app.exit(1); return; }
                 if(root->property("directDependencyCount").toInt()!=r.value("direct").toList().size() || root->property("reverseDependencyCount").toInt()!=r.value("reverse").toList().size()) { app.exit(1); return; }
                 phase=3; backend.simulate(selected);
-            } else {
+            } else if(phase==3) {
                 const auto r=backend.preview();
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool()
                    || r.value("target").toMap().value("id").toString()!=selected
                    || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
-                if(phase==3) { phase=4; backend.inspectLaunchers(); return; }
+                phase=4; backend.inspectLaunchers();
+            } else {
                 const auto apps=backend.launchers();
-                if(apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1) { app.exit(1); return; }
+                const bool expectRefusal=app.arguments().contains("--expect-launcher-refusal");
+                if(expectRefusal) {
+                    if(backend.error().isEmpty() || !apps.isEmpty() || root->property("launcherCount").toInt()!=0) { qWarning("Expected unsafe launcher refusal"); app.exit(1); return; }
+                    qInfo("Unsafe launcher environment refusal passed");
+                } else if(!backend.error().isEmpty() || apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1) { qWarning("Launcher evidence qualification failed: error=%d rows=%d matched=%d ui=%d",!backend.error().isEmpty(),apps.value("row_count").toInt(),apps.value("matched_count").toInt(),root->property("launcherCount").toInt()); app.exit(1); return; }
                 poll.stop();
-                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, manifest, dependency and launcher evidence, protected refusal and APT preview");
+                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, filesystem metadata, dependency evidence, launcher qualification, protected refusal and APT preview");
                 app.exit(0);
             }
         });
-        QTimer::singleShot(40000,&app,[&]{ app.exit(1); });
+        QTimer::singleShot(65000,&app,[&]{ qWarning("Desktop self-test deadline, phase %d",phase); app.exit(1); });
         poll.start(100);
         return app.exec();
     }

@@ -135,6 +135,10 @@ fn query(args: &[&str], id: &str) -> Result<String, String> {
 }
 
 pub fn inspect(id: &str) -> Result<String, String> {
+    inspect_mode(id, false)
+}
+
+pub fn inspect_mode(id: &str, observe: bool) -> Result<String, String> {
     let status = std::fs::read_to_string("/proc/self/status").map_err(|_| "cannot verify UID")?;
     let uid = status
         .lines()
@@ -150,21 +154,30 @@ pub fn inspect(id: &str) -> Result<String, String> {
     let manifest = query(&["--listfiles"], &identity)?;
     let conffiles = query(&["--show", "--showformat=${Conffiles}"], &identity)?;
     let rows = parse(&manifest, &conffiles)?;
+    let observations = if observe {
+        Some(crate::fs_evidence::inspect(
+            &rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            &before,
+        )?)
+    } else {
+        None
+    };
     if before != inventory()? {
         return Err("package inventory changed during inspection".into());
     }
     let mut counts = BTreeMap::<&str, usize>::new();
-    let items=rows.iter().map(|r| {
+    let items=rows.iter().enumerate().map(|(i,r)| {
+        let (metadata,exists)=observations.as_ref().map(|v|(v[i].0.as_str(),v[i].1)).unwrap_or(("null",false));
         *counts.entry(r.category).or_default()+=1;
-        format!("{{\"path\":{},\"category\":{},\"manifest_record\":{},\"conffile_record\":{},\"obsolete_conffile\":{},\"existence_verified\":false,\"exclusive_ownership_verified\":false,\"cleanup_allowed\":false}}",
-            json_string(&r.path),json_string(r.category),r.manifest,r.conffile,r.obsolete)
+        format!("{{\"path\":{},\"category\":{},\"manifest_record\":{},\"conffile_record\":{},\"obsolete_conffile\":{},\"existence_verified\":{},\"filesystem_observation\":{},\"exclusive_ownership_verified\":false,\"cleanup_allowed\":false}}",
+            json_string(&r.path),json_string(r.category),r.manifest,r.conffile,r.obsolete,exists,metadata)
     }).collect::<Vec<_>>().join(",");
     let counts = counts
         .iter()
         .map(|(k, v)| format!("{}:{}", json_string(k), v))
         .collect::<Vec<_>>()
         .join(",");
-    Ok(format!("{{\"schema_version\":1,\"kind\":\"package_file_evidence\",\"target\":{},\"execution_allowed\":false,\"residual_scan_performed\":false,\"personal_data_scanned\":false,\"reclaimable_bytes\":null,\"lock_bound\":false,\"path_count\":{},\"categories\":{{{}}},\"rows\":[{}]}}",target.json(),rows.len(),counts,items))
+    Ok(format!("{{\"schema_version\":1,\"kind\":\"package_file_evidence\",\"target\":{},\"execution_allowed\":false,\"residual_scan_performed\":false,\"personal_data_scanned\":false,\"reclaimable_bytes\":null,\"lock_bound\":false,\"system_metadata_requested\":{},\"path_count\":{},\"categories\":{{{}}},\"rows\":[{}]}}",target.json(),observe,rows.len(),counts,items))
 }
 
 #[cfg(test)]

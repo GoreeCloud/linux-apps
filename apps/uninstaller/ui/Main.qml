@@ -302,12 +302,19 @@ ApplicationWindow {
                             text: "Inspect package manifest"
                             Layout.fillWidth: true
                             enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
-                            onClicked: backend.scan(window.selectedId)
+                            onClicked: backend.scan(window.selectedId,false)
                             Accessible.name: "Inspect package file records without reading files"
+                        }
+                        Button {
+                            text: "Observe system file metadata"
+                            Layout.fillWidth: true
+                            enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
+                            onClicked: backend.scan(window.selectedId,true)
+                            Accessible.name: "Observe system file metadata without opening file contents"
                         }
                         Label {
                             Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted
-                            text: window.fileEvidence.kind ? window.fileEvidenceCount+" recorded paths · existence and exclusive ownership unverified" : "No manifest inspection for this selection."
+                            text: window.fileEvidence.kind ? window.fileEvidenceCount+" recorded paths · "+(window.fileEvidence.system_metadata_requested ? "bounded system metadata; exclusive ownership unverified" : "existence and exclusive ownership unverified") : "No manifest inspection for this selection."
                         }
                         Label {
                             visible: !!window.fileEvidence.kind
@@ -317,14 +324,14 @@ ApplicationWindow {
                         ListView {
                             visible: !!window.fileEvidence.kind
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.min(220,window.fileEvidenceCount*44)
+                            Layout.preferredHeight: Math.min(240,window.fileEvidenceCount*64)
                             clip: true
                             model: window.fileEvidence.rows || []
                             ScrollBar.vertical: ScrollBar {}
                             delegate: Label {
                                 required property var modelData
-                                width: ListView.view.width; height: 44
-                                text: modelData.path+"\n"+modelData.category.replace(/_/g," ")
+                                width: ListView.view.width; height: 64
+                                text: modelData.path+"\n"+modelData.category.replace(/_/g," ")+(modelData.filesystem_observation ? "\n"+modelData.filesystem_observation.state.replace(/_/g," ")+" · "+modelData.filesystem_observation.file_type+(modelData.filesystem_observation.shared_or_directory ? " · shared or directory" : "")+(modelData.filesystem_observation.recorded_owner_ids ? " · "+modelData.filesystem_observation.recorded_owner_ids.length+" recorded owners" : "") : "")
                                 textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink
                                 Accessible.name: modelData.path+", "+modelData.category
                             }

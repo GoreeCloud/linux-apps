@@ -112,12 +112,20 @@ jobs:
       - name: Launcher evidence contract
         run: |
           python3 - <<'PYTEST'
-          import json, subprocess, pathlib
+          import json, subprocess, pathlib, stat
           exe="target/debug/gc-uninstaller"
           p=pathlib.Path("/usr/share/applications")
           if p.is_dir() and subprocess.run(["dpkg-query","-S","/usr/share/applications/*.desktop"],capture_output=True).returncode==0:
               before=open("/var/lib/dpkg/status","rb").read()
-              r=json.loads(subprocess.check_output([exe,"apps","launchers","--format","json"]))
+              safe=all((lambda m: stat.S_ISDIR(m.st_mode) and m.st_uid==0 and not m.st_mode & 0o022)(pathlib.Path(d).lstat()) for d in ("/","/usr","/usr/share","/usr/share/applications"))
+              proc=subprocess.run([exe,"apps","launchers","--format","json"],capture_output=True,text=True)
+              if not safe:
+                  assert proc.returncode==2 and not proc.stdout and "system launcher directory unavailable or unsafe" in proc.stderr
+                  print("Unsafe launcher directory refusal passed")
+                  assert before==open("/var/lib/dpkg/status","rb").read()
+                  raise SystemExit(0)
+              assert proc.returncode==0,proc.stderr
+              r=json.loads(proc.stdout)
               assert r["kind"]=="system_launcher_evidence" and r["row_count"]==len(r["rows"])
               assert not r["launch_allowed"] and not r["execution_allowed"] and not r["user_directories_scanned"]
               assert all(not x["launch_allowed"] for x in r["rows"])
@@ -125,6 +133,27 @@ jobs:
               print("Launcher evidence contract passed")
           else:
               print("No owned system desktop entries on runner; parser fixtures exercised")
+          PYTEST
+      - name: Bounded filesystem metadata contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          inv=json.loads(subprocess.check_output([exe,"apps","list","--format","json"]))
+          p=next(r for r in inv["rows"] if r["name"]=="apt")
+          r=json.loads(subprocess.check_output([exe,"scan",p["id"],"--observe-system","--format","json"]))
+          assert r["system_metadata_requested"] and not r["execution_allowed"] and r["reclaimable_bytes"] is None
+          assert not r["personal_data_scanned"] and not r["residual_scan_performed"]
+          assert len(r["rows"])==r["path_count"]>0
+          for x in r["rows"]:
+              m=x["filesystem_observation"]
+              assert not x["cleanup_allowed"] and not x["exclusive_ownership_verified"] and not m["cleanup_allowed"]
+              assert x["existence_verified"] == (m["state"]=="observed")
+              if m["state"]=="observed":
+                  assert x["path"].startswith(("/usr/","/etc")) and m["device"] and m["inode"]
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("Bounded filesystem metadata contract passed")
           PYTEST
   qtquick-linux:
     runs-on: ubuntu-24.04
@@ -156,7 +185,20 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           sha256sum /var/lib/dpkg/status > "$RUNNER_TEMP/dpkg-before"
-          timeout 50s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" --self-test >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
+          args=()
+          if python3 - <<'PYTEST'
+          import os,stat,sys
+          paths=("/","/usr","/usr/share","/usr/share/applications")
+          safe=all((lambda m: stat.S_ISDIR(m.st_mode) and m.st_uid==0 and not m.st_mode & 0o022)(os.lstat(p)) for p in paths)
+          sys.exit(0 if safe else 1)
+          PYTEST
+          then
+            echo "Qualifying trusted launcher directory"
+          else
+            args+=(--expect-launcher-refusal)
+            echo "Qualifying unsafe launcher directory refusal"
+          fi
+          timeout 75s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" --self-test "${args[@]}" >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
           cat "$RUNNER_TEMP/ui.log"
           grep -F "Desktop self-test passed" "$RUNNER_TEMP/ui.log"
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/ui.log"

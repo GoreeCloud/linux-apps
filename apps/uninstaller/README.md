@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.7. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.8. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -31,6 +31,10 @@ Opt-in scan of an installed dpkg identity uses fixed read-only dpkg-query manife
 ## Dependency intelligence: declared relationships
 
 Read-only dpkg status snapshot with exact installed identity; records Depends, Pre-Depends, Recommends, Suggests and Provides, preserving alternatives and version expressions. Name/provider index identifies installed candidate identities and reverse reference groups. Candidate names are not resolved satisfiers: version and architecture constraints, Multi-Arch semantics, conflicts, automatic/manual marks, transitive graph and orphan analysis remain unimplemented. Counts are relationship groups, not unique dependent packages. Raw snapshot checked before/after; not lock-bound. Desktop direct/reverse inspector is metadata only. APT simulation remains separate and does not authorize execution.
+
+## DeepScan: opt-in system metadata
+
+Use `gc-uninstaller scan NAME:ARCH --observe-system --format json`. Linux x86-64/aarch64 openat2 O_PATH descriptors, root-relative beneath/no symlink/no magic link/no mount crossing constraints, only /usr/bin, /usr/sbin, /usr/lib, /usr/libexec, /usr/share and /etc package-record paths. Bounded to 2,048 probes and 64 exact native ownership lookups; records outside scope, absent, refused, unavailable and unsupported remain distinct. No file contents, recursive scans, personal paths, inferred exclusive ownership, total reclaimable size or cleanup permission. Directory/shared-link/multiple-owner evidence is conservative; sizes are observations, not deletion estimates. Default manifest-only mode unchanged. Kernel/architecture without supported openat2 fails closed; never falls back to symlink-following traversal.
 
 ## Application intelligence: system launcher evidence
 
