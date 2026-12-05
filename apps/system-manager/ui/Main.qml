@@ -24,6 +24,7 @@ ApplicationWindow {
     readonly property color selectedInk: darkMode ? "#D7FAFF" : "#064D58"
     property string destination: "Overview"
     property bool paused: false
+    property bool groupTreeByName: false
     property string inspectPid: ""
     property string processQuery: ""
     property int processSort: 0
@@ -106,7 +107,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Diagnostics"]
+                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Diagnostics"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -155,7 +156,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : tablePage
             }
         }
     }
@@ -568,6 +569,76 @@ ApplicationWindow {
                     Label { text: "Read-only snapshot · shared memory is not additive."; color: window.soft }
                 }
             }
+        }
+    }
+    Component {
+        id: hierarchyPage
+        ColumnLayout {
+            spacing: 8
+            Label { text: "Process relationships"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            RowLayout {
+                Layout.fillWidth: true
+                Button { text: "Hierarchy"; checkable: true; checked: !window.groupTreeByName; onClicked: window.groupTreeByName=false }
+                Button { text: "Name groups"; checkable: true; checked: window.groupTreeByName; onClicked: window.groupTreeByName=true }
+                Item { Layout.fillWidth: true }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: window.groupTreeByName ? "Groups use kernel process labels, not application identity. RSS sums can double-count shared memory." : "Parent links observed across two samples. Missing, changed or out-of-scope parents remain unlinked."
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.ink
+                text: window.sample.kind==="process_tree" ? (window.sample.rows || []).length+" processes · "+(window.sample.groups || []).length+" groups · "+window.sample.unresolved_parents+" unresolved parents" : "Sampling…"
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: window.groupTreeByName ? "Process label" : "Process / PID"; Layout.fillWidth: true; color: window.soft }
+                Label { text: window.groupTreeByName ? "Count" : "Parent"; Layout.preferredWidth: 64; color: window.soft }
+                Label { text: window.groupTreeByName ? "Known RSS sum" : "RSS"; Layout.preferredWidth: 118; color: window.soft }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: window.sample.kind==="process_tree" ? (window.groupTreeByName ? window.sample.groups || [] : window.sample.rows || []) : []
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 44
+                    color: "transparent"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.rightMargin: 8
+                        Item { Layout.preferredWidth: window.groupTreeByName ? 0 : Math.min(modelData.depth || 0, 8)*10 }
+                        Label {
+                            Layout.fillWidth: true; elide: Text.ElideRight; color: window.ink; textFormat: Text.PlainText
+                            text: (modelData.name || "")+(window.groupTreeByName ? "" : " · "+modelData.pid)
+                        }
+                        Label {
+                            Layout.preferredWidth: 64; color: window.soft
+                            text: window.groupTreeByName ? String(modelData.process_count) : window.available(modelData.observed_parent_pid) ? String(modelData.observed_parent_pid) : "—"
+                        }
+                        Label {
+                            Layout.preferredWidth: 118; color: window.ink
+                            text: window.groupTreeByName ? window.bytes(modelData.known_rss_sum_bytes) : window.bytes(modelData.rss_bytes)
+                        }
+                        Button {
+                            visible: !window.groupTreeByName
+                            text: "Inspect"
+                            enabled: !telemetry.busy && modelData.pid>0
+                            Accessible.name: "Inspect current PID "+modelData.pid
+                            onClicked: {
+                                window.inspectPid=String(modelData.pid)
+                                window.navigate("Inspector")
+                                telemetry.inspectProcess(window.inspectPid)
+                            }
+                        }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
+                }
+            }
+            Label { visible: window.sample.kind==="process_tree" && window.sample.partial; text: "Partial snapshot: some rows or relationships may be missing."; color: window.soft; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         }
     }
     Component {

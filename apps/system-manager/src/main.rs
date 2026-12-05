@@ -1,7 +1,7 @@
 use gc_system::collect;
 use std::process::ExitCode;
 
-const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process inspect <pid> --json\n  gc-system diagnose --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system --version\n  gc-system --help";
+const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system diagnose --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system --version\n  gc-system --help";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -117,6 +117,21 @@ fn main() -> ExitCode {
             }
             None => {
                 eprintln!("Process unavailable or outside caller scope.");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if args.as_slice() == ["process", "tree"] {
+        if !json {
+            return ExitCode::from(2);
+        }
+        return match gc_system::extended::process_tree() {
+            Some(s) => {
+                println!("{s}");
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("Process hierarchy unavailable.");
                 ExitCode::from(1)
             }
         };

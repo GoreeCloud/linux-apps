@@ -65,6 +65,7 @@ public:
         if(requested=="Overview"){args={"status"}; expectedKind.clear();}
         else if(requested=="CPU"){args={"cpu","cores"}; expectedKind="cpu_cores";}
         else if(requested=="Processes"){args={"process","list"}; expectedKind="same_uid_processes";}
+        else if(requested=="Hierarchy"){args={"process","tree"}; expectedKind="process_tree";}
         else if(requested=="Memory"){args={"memory","pressure"}; expectedKind="memory_detail";}
         else if(requested=="Storage"){args={"storage","list"}; expectedKind="block_devices";}
         else if(requested=="Hardware"){args={"hardware","status"}; expectedKind="hardware_status";}
@@ -145,7 +146,7 @@ int main(int argc,char **argv) {
         QFile file(fixture.filePath("sample"));
         if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
         file.close();
-        QStringList pages={"Overview","CPU","Processes","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Diagnostics"};
+        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Diagnostics"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -192,8 +193,19 @@ int main(int argc,char **argv) {
                (bridge.data().value("rows").toList().size()!=5 || bridge.data().value("history_available").toBool())) {
                 qWarning("Desktop qualification failed: diagnostic schema"); app.exit(1); return;
             }
+            if(pages.at(step)=="Hierarchy") {
+                auto rows=bridge.data().value("rows").toList();
+                auto groups=bridge.data().value("groups").toList();
+                qsizetype count=0;
+                for(const auto &g:groups) count+=g.toMap().value("process_count").toInt();
+                if(rows.isEmpty() || count!=rows.size()) {
+                    qWarning("Desktop qualification failed: hierarchy accounting"); app.exit(1); return;
+                }
+                root->setProperty("groupTreeByName",true);
+                root->setProperty("groupTreeByName",false);
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: eleven views, process filter/inspection, synthetic scan, isolated cleaner preview, hardware/network and diagnostics"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: twelve views, process filter/hierarchy/inspection, synthetic scan, isolated cleaner preview, hardware/network and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
