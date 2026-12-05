@@ -277,7 +277,7 @@ fn native_query(source: &str, distro: Option<&str>) -> Result<Vec<Entry>, State>
             if safe_db_object("/usr/lib/sysimage/rpm", true)
                 && safe_db_object("/usr/lib/sysimage/rpm/rpmdb.sqlite", false) =>
         {
-            run(
+            run_strict(
                 tool,
                 &[
                     "--noplugins",
@@ -295,7 +295,7 @@ fn native_query(source: &str, distro: Option<&str>) -> Result<Vec<Entry>, State>
             if safe_db_object("/var/lib/pacman", true)
                 && safe_db_object("/var/lib/pacman/local", true) =>
         {
-            run(
+            run_strict(
                 tool,
                 &["--config", "/dev/null", "--dbpath", "/var/lib/pacman", "-Q"],
                 None,
@@ -322,7 +322,30 @@ impl State {
     }
 }
 
+// Native RPM/Pacman queries must not treat a successful exit with diagnostics
+// as a complete observation. Legacy Flatpak/Snap behavior remains unchanged.
 fn run(path: &str, args: &[&str], home: Option<&str>) -> Result<String, State> {
+    run_query(path, args, home, false)
+}
+
+fn run_strict(path: &str, args: &[&str], home: Option<&str>) -> Result<String, State> {
+    run_query(path, args, home, true)
+}
+
+fn bounded_output(mut reader: impl Read) -> Result<Vec<u8>, State> {
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(OUTPUT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| State::Unavailable)?;
+    if bytes.len() as u64 > OUTPUT_LIMIT {
+        return Err(State::Unavailable);
+    }
+    Ok(bytes)
+}
+
+fn run_query(path: &str, args: &[&str], home: Option<&str>, strict: bool) -> Result<String, State> {
     if !Path::new(path).is_file() {
         return Err(State::NotInstalled);
     }
@@ -335,7 +358,11 @@ fn run(path: &str, args: &[&str], home: Option<&str>) -> Result<String, State> {
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if strict {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     if let Some(home) = home {
         if !Path::new(home).is_absolute() {
             return Err(State::Unavailable);
@@ -343,18 +370,27 @@ fn run(path: &str, args: &[&str], home: Option<&str>) -> Result<String, State> {
         command.env("HOME", home);
     }
     let mut child = command.spawn().map_err(|_| State::Unavailable)?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .ok_or(State::Unavailable)?
-        .take(OUTPUT_LIMIT + 1)
-        .read_to_end(&mut bytes);
-    let status = child.wait().map_err(|_| State::Unavailable)?;
-    if read.is_err() || !status.success() || bytes.len() as u64 > OUTPUT_LIMIT {
+    let stdout = child.stdout.take().ok_or(State::Unavailable)?;
+    let stderr = child.stderr.take();
+    // Drain both bounded pipes concurrently, then reap the timeout wrapper.
+    // Never emit raw diagnostics, which may contain local filesystem details.
+    let (out, err, status) = std::thread::scope(|scope| {
+        let diagnostics = scope.spawn(move || match stderr {
+            Some(stream) => bounded_output(stream),
+            None => Ok(Vec::new()),
+        });
+        let out = bounded_output(stdout);
+        let status = child.wait().map_err(|_| State::Unavailable);
+        let err = diagnostics
+            .join()
+            .map_err(|_| State::Unavailable)
+            .and_then(|r| r);
+        (out, err, status)
+    });
+    if !status?.success() || (strict && !err?.is_empty()) {
         return Err(State::Unavailable);
     }
-    String::from_utf8(bytes).map_err(|_| State::Unavailable)
+    String::from_utf8(out?).map_err(|_| State::Unavailable)
 }
 
 fn source_status(source: &str, scope: &str, state: State, count: usize) -> String {
@@ -612,5 +648,48 @@ mod tests {
                 "{version}"
             );
         }
+    }
+
+    #[test]
+    fn strict_queries_refuse_diagnostics_and_failed_status() {
+        // Fixed synthetic test commands; no shell or arbitrary argument
+        // execution is exposed through the public catalog interface.
+        assert_eq!(
+            run_strict("/usr/bin/printf", &["sample 1-1\n"], None)
+                .ok()
+                .as_deref(),
+            Some("sample 1-1\n")
+        );
+        assert!(run_strict(
+            "/usr/bin/sh",
+            &[
+                "-c",
+                "printf 'sample 1-1\\n'; printf 'partial database\\n' >&2"
+            ],
+            None
+        )
+        .is_err());
+        assert!(run_strict(
+            "/usr/bin/sh",
+            &["-c", "printf 'sample 1-1\\n'; exit 1"],
+            None
+        )
+        .is_err());
+        assert_eq!(
+            run_strict("/usr/bin/true", &[], None).ok().as_deref(),
+            Some("")
+        );
+        assert!(run_strict("/usr/bin/false", &[], None).is_err());
+    }
+
+    #[test]
+    fn strict_query_capture_has_an_exact_byte_limit() {
+        assert_eq!(
+            bounded_output(std::io::repeat(b'x').take(OUTPUT_LIMIT))
+                .ok()
+                .map(|v| v.len()),
+            Some(OUTPUT_LIMIT as usize)
+        );
+        assert!(bounded_output(std::io::repeat(b'x').take(OUTPUT_LIMIT + 1)).is_err());
     }
 }
