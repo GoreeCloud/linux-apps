@@ -71,6 +71,8 @@ public:
         else if(requested=="Hardware"){args={"hardware","status"}; expectedKind="hardware_status";}
         else if(requested=="Network"){args={"network","status"}; expectedKind="network_status";}
         else if(requested=="Diagnostics"){args={"diagnose"}; expectedKind="diagnostics";}
+        else if(requested=="Services"){args={"services","list"}; expectedKind="service_status";}
+        else if(requested=="Startup"){args={"startup","status"}; expectedKind="startup_units";}
         else return;
         args.append("--json");
         launch(requested,args);
@@ -146,7 +148,7 @@ int main(int argc,char **argv) {
         QFile file(fixture.filePath("sample"));
         if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
         file.close();
-        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Diagnostics"};
+        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Services","Startup","Diagnostics"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -204,8 +206,23 @@ int main(int argc,char **argv) {
                 root->setProperty("groupTreeByName",true);
                 root->setProperty("groupTreeByName",false);
             }
+            if(pages.at(step)=="Services" || pages.at(step)=="Startup") {
+                const auto scopes=bridge.data().value("scopes").toList();
+                qsizetype count=0;
+                for(const auto &s:scopes) count+=s.toMap().value("count").toInt();
+                if(scopes.size()!=2 || count!=bridge.data().value("rows").toList().size() ||
+                   bridge.data().value("operations_supported").toBool()) {
+                    qWarning("Desktop qualification failed: service scope reconciliation"); app.exit(1); return;
+                }
+                root->setProperty("serviceScope","user");
+                root->setProperty("serviceQuery","zz_no_matching_service_714e");
+                root->setProperty("failedOnly",true);
+                root->setProperty("serviceScope","all");
+                root->setProperty("serviceQuery","");
+                root->setProperty("failedOnly",false);
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: twelve views, process filter/hierarchy/inspection, synthetic scan, isolated cleaner preview, hardware/network and diagnostics"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: fourteen views, process filter/hierarchy/inspection, synthetic scan, isolated cleaner preview, hardware/network, services/startup and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);

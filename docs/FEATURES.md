@@ -9,3 +9,5 @@ Hardware and Network observations: Linux power supply, thermal zones, DRM invent
 Diagnostics policy v1 evaluates five provisional resource thresholds, with explicit unknown/review/non-triggered states, evidence, sample windows and suggestions. Same-UID PID inspection exposes bounded metadata only, no signals or command arguments. Eleven native QML views. No sustained inference, history, automatic remediation, authorization primitive or Stable claim.
 
 Process hierarchy: bounded two-snapshot parent observations with start-tick checks, detached unresolved/cyclic links, name-label grouping and known RSS sums (not unique app identity or memory attribution). Twelve native views, hierarchy/group switch and PID inspection. No signals or release acceptance.
+
+Read-only Services and Startup: local systemd loaded service states and installed service-file enablement for user/system scopes, fixed bounded systemctl adapter, unavailable scope handling, name/scope/failed filters. Fourteen native workspaces. No descriptions, commands, logs, boot execution attribution, desktop autostart or service modifications.
