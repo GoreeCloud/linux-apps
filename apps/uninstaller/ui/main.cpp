@@ -183,15 +183,15 @@ int main(int argc,char **argv) {
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
             if(backend.busy()) return;
             if(phase==0) {
-                if(!backend.error().isEmpty() || backend.rows().isEmpty() || backend.sources().size()!=4) { app.exit(1); return; }
+                if(!backend.error().isEmpty() || backend.rows().isEmpty() || backend.sources().size()!=6) { app.exit(1); return; }
                 const int total=root->property("visibleCount").toInt();
                 root->setProperty("query","zz_gc_no_match_7c1a");
                 if(total<1 || root->property("visibleCount").toInt()!=0) { app.exit(1); return; }
                 root->setProperty("query","");
                 if(root->property("visibleCount").toInt()!=total) { app.exit(1); return; }
-                for(int i=1;i<=3;i++) {
+                for(int i=1;i<=5;i++) {
                     int count=0;
-                    const QString source=QStringList{"","dpkg","flatpak","snap"}.at(i);
+                    const QString source=QStringList{"","dpkg","flatpak","snap","rpm","pacman"}.at(i);
                     for(const auto &r:backend.rows()) if(r.toMap().value("source").toString()==source) count++;
                     root->setProperty("sourceIndex",i);
                     if(root->property("visibleCount").toInt()!=count) { app.exit(1); return; }
