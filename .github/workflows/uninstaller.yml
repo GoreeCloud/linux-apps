@@ -19,8 +19,8 @@ jobs:
       - name: Shared Rust inventory library
         run: |
           cargo fmt --manifest-path ../../libs/package-inventory/Cargo.toml --check
-          cargo clippy --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline --all-targets -- -D warnings
-          cargo test --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline
+          cargo clippy --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline --features local-collect --all-targets -- -D warnings
+          cargo test --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline --features local-collect
       - run: cargo fmt --check
       - run: cargo clippy --locked --offline --all-targets -- -D warnings
       - run: cargo test --locked --offline

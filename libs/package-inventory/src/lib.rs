@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Shared read-only package metadata parsers. No command execution, filesystem access,
-//! transaction authorization or distribution qualification is provided by this crate.
+//! Shared bounded metadata parsers. Optional local collection uses fixed read-only queries.
+//! No transaction authorization or distribution qualification is provided by this crate.
 #![forbid(unsafe_code)]
+
+#[cfg(all(target_os = "linux", feature = "local-collect"))]
+pub mod collector;
 use std::collections::BTreeSet;
 
 pub const MAX_QUERY_BYTES: usize = 2 * 1024 * 1024;

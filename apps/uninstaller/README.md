@@ -1,10 +1,10 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.13. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.14. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
-The dependency-free `gc-package-inventory` path library now owns the Flatpak, Snap, RPM and Pacman metadata parsers. The native query boundaries remain in Uninstaller; System Manager can reuse the library after its own collector qualification. The local installer verifies committed shared library blobs as part of the application source closure.
+The dependency-free `gc-package-inventory` path library now owns the Flatpak, Snap, RPM and Pacman metadata parsers. The optional shared Linux collector now owns the fixed native query boundaries; System Manager can reuse it after branch integration and its own qualification. The local installer verifies committed shared library blobs as part of the application source closure.
 
 - Bounded read-only Debian-family dpkg status inventory; exact package/architecture identities, version, reported installed KiB, conservative protected/held markers.
 - Deterministic listing and inspection; schema-versioned JSON; ambiguous multiarch name rejection.

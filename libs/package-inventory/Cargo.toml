@@ -1,9 +1,13 @@
 [package]
 name = "gc-package-inventory"
-version = "0.1.0-dev.1"
+version = "0.1.0-dev.2"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 description = "Pure bounded package inventory metadata parsers"
+
+[features]
+default = []
+local-collect = []
 
 [dependencies]
