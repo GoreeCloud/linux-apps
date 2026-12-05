@@ -38,3 +38,21 @@ jobs:
           assert subprocess.run([exe, "remove", p["id"]], capture_output=True).returncode == 2
           print("Read-only inventory and preflight smoke passed")
           PY
+      - name: Native APT simulation (no mutation)
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          exe = "target/debug/gc-uninstaller"
+          inv = json.loads(subprocess.check_output([exe, "apps", "list", "--format", "json"]))
+          candidates = [p for p in inv["rows"] if p["name"] in ("jq", "tree", "zip", "unzip") and not p["protected_or_uncertain"]]
+          assert candidates, "runner has no suitable fixture package"
+          p = candidates[0]
+          before = open("/var/lib/dpkg/status", "rb").read()
+          plan = json.loads(subprocess.check_output([exe, "remove", p["id"], "--dry-run", "--simulate-apt"]))
+          assert plan["solver_observed"] and not plan["solver_verified"] and not plan["execution_allowed"]
+          assert not plan["lock_bound"] and plan["reclaimable_bytes"] is None
+          assert any(a["id"] == p["id"] for a in plan["affected"])
+          assert subprocess.run([exe, "remove", "apt", "--dry-run", "--simulate-apt"], capture_output=True).returncode == 2
+          assert before == open("/var/lib/dpkg/status", "rb").read()
+          print("Native APT read-only simulation and protected-target refusal passed")
+          PY

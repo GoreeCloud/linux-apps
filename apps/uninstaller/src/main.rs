@@ -6,7 +6,7 @@ const HELP: &str = "GoreeCloud Uninstaller (read-only development preview)\n\
   gc-uninstaller apps inspect NAME[:ARCH] [--format json]\n\
   gc-uninstaller remove NAME[:ARCH] --dry-run [--format json]\n\
   gc-uninstaller --version\n\
-No package manager is executed. No removal or dependency solver is available.";
+  gc-uninstaller remove NAME[:ARCH] --dry-run --simulate-apt\nNo real removal is available; explicit APT simulation is read-only.";
 
 fn run(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -45,6 +45,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 "{{\"schema_version\":1,\"kind\":\"package_detail\",\"package\":{}}}",
                 p.json()
             );
+        }
+        ["remove", id, "--dry-run", "--simulate-apt"] => {
+            println!("{}", gc_uninstaller::apt::simulate(id)?);
         }
         ["remove", id, "--dry-run"] => {
             let items = inventory()?;
