@@ -99,7 +99,7 @@ ApplicationWindow {
         if (value < 1073741824) return (value/1048576).toFixed(1)+" MiB"
         return (value/1073741824).toFixed(2)+" GiB"
     }
-    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup"
+    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup" || destination === "Duplicates"
     function navigate(name) {
         destination = name
         if (!manualPage) telemetry.refresh(name)
@@ -120,6 +120,11 @@ ApplicationWindow {
                 window.cpuHistory = points
             }
         }
+    }
+    FolderDialog {
+        id: duplicatePicker
+        title: "Select an owned folder for content hashing"
+        onAccepted: telemetry.findDuplicates(selectedFolder)
     }
     FolderDialog {
         id: folderPicker
@@ -148,7 +153,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Services", "Startup", "Desktop Startup", "Diagnostics"]
+                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Duplicates", "Cleaner", "Hardware", "Network", "Services", "Startup", "Desktop Startup", "Diagnostics"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -197,7 +202,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Duplicates" ? duplicatePage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
             }
         }
     }
@@ -287,6 +292,64 @@ ApplicationWindow {
                 }
                 Label { text: "Memory fields overlap; do not sum them."; color: window.soft }
             }
+        }
+    }
+    Component {
+        id: duplicatePage
+        ColumnLayout {
+            spacing: 10
+            readonly property bool ready: window.sample.kind==="duplicate_inventory"
+            Label { text: "Content duplicate analysis"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: "Explicit folder selection reads eligible file contents locally. SHA-256 comparisons use equal-sized, owned regular files; no names, hashes or paths are retained in results. No deletion."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button { text: "Choose folder and hash"; enabled: !telemetry.busy; onClicked: duplicatePicker.open(); Accessible.name: "Choose owned folder and start bounded content hashing" }
+                Button { text: "Cancel"; enabled: telemetry.busy && telemetry.page==="Duplicates"; onClicked: telemetry.cancelScan() }
+                Item { Layout.fillWidth: true }
+            }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Limits: 4,096 entries · 256 eligible files · 4 MiB per file · 64 MiB read budget · cooperative two seconds. Empty and larger files excluded."; color: window.soft }
+            Label {
+                visible: ready
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.ink; font.weight: Font.DemiBold
+                text: (window.sample.groups || []).length+" groups · "+(window.sample.duplicate_files || 0)+" matching files · "+window.bytes(window.sample.redundant_logical_bytes)+" redundant logical size"
+            }
+            Label {
+                visible: ready
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: (window.sample.eligible_files || 0)+" eligible · "+(window.sample.hashed_files || 0)+" hashed · "+window.bytes(window.sample.bytes_read)+" read · "+(window.sample.excluded_files_or_special || 0)+" policy exclusions · "+(window.sample.hardlinks_skipped || 0)+" hardlinks · "+(window.sample.symlinks_skipped || 0)+" symlinks"
+            }
+            Label {
+                visible: ready && window.sample.partial
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.ink
+                text: "Partial report: limits or unavailable/changed files prevented complete observation. No claim that all duplicates were found."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: "Group / file size"; color: window.soft }
+                Label { Layout.preferredWidth: 62; text: "Copies"; color: window.soft }
+                Label { Layout.preferredWidth: 126; text: "Logical excess"; color: window.soft }
+            }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                model: ready ? window.sample.groups || [] : []
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width; height: 46; color: "transparent"
+                    RowLayout {
+                        anchors.fill: parent; anchors.rightMargin: 8
+                        Label { Layout.fillWidth: true; text: "Group "+(modelData.group || 0)+" · "+window.bytes(modelData.file_bytes); color: window.ink; elide: Text.ElideRight }
+                        Label { Layout.preferredWidth: 62; text: String(modelData.copies || 0); color: window.ink }
+                        Label { Layout.preferredWidth: 126; text: window.bytes(modelData.redundant_logical_bytes); color: window.ink }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
+                }
+            }
+            Label { visible: ready && (window.sample.groups || []).length===0; text: "No matching groups in the examined scope."; color: window.soft }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft; text: "Matching SHA-256 digests are observational evidence, not deletion authorization. Logical excess is not reclaimable disk space. No individual file selection in this preview." }
         }
     }
     Component {

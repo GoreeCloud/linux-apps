@@ -96,6 +96,14 @@ public:
         values.clear();
         launch("Analysis",{"storage",mapped ? "map" : "scan",path,"--json"});
     }
+    Q_INVOKABLE void findDuplicates(const QUrl &url) {
+        if(active || !url.isLocalFile() || !url.host().isEmpty()) return;
+        const auto path=url.toLocalFile();
+        if(!QDir::isAbsolutePath(path) || path.size()>4096 || path.contains(QChar::Null)) return;
+        expectedKind="duplicate_inventory";
+        values.clear();
+        launch("Duplicates",{"storage","duplicates",path,"--json"});
+    }
     Q_INVOKABLE void previewCleaner() {
         if(active) return;
         expectedKind="clean_preview";
@@ -103,7 +111,7 @@ public:
         launch("Cleaner",{"clean","preview","--json"});
     }
     Q_INVOKABLE void cancelScan() {
-        if(active && (current=="Analysis" || current=="Cleaner")){ canceled=true; failed=true; child.kill(); }
+        if(active && (current=="Analysis" || current=="Cleaner" || current=="Duplicates")){ canceled=true; failed=true; child.kill(); }
     }
 signals:
     void busyChanged();
@@ -154,7 +162,7 @@ int main(int argc,char **argv) {
         QFile nested(fixture.filePath("alpha/nested/sample"));
         if(!nested.open(QIODevice::WriteOnly) || nested.write("defg",4)!=4) return 1;
         nested.close();
-        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Services","Startup","Desktop Startup","Diagnostics"};
+        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Duplicates","Cleaner","Hardware","Network","Services","Startup","Desktop Startup","Diagnostics"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -266,8 +274,16 @@ int main(int argc,char **argv) {
                 root->setProperty("autostartFilter",0);
                 root->setProperty("autostartQuery","");
             }
+            if(pages.at(step)=="Duplicates") {
+                const auto groups=bridge.data().value("groups").toList();
+                if(groups.size()!=1 || bridge.data().value("duplicate_files").toInt()!=2 ||
+                   bridge.data().value("redundant_logical_bytes").toLongLong()!=3 ||
+                   bridge.data().value("operations_supported").toBool() || bridge.data().value("partial").toBool()){
+                    qWarning("Desktop qualification failed: duplicate fixture"); app.exit(1); return;
+                }
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: fifteen views, process filter/hierarchy/inspection, synthetic scan/map drill-down, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: sixteen views, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
@@ -276,6 +292,14 @@ int main(int argc,char **argv) {
             }
             if(pages.at(step)=="Inspector") bridge.inspectProcess(QString::number(QCoreApplication::applicationPid()));
             if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()),true);
+            if(pages.at(step)=="Duplicates") {
+                if(!dir.mkpath("duplicate-fixture")){app.exit(1);return;}
+                for(const auto &name:{"one","two","different"}){
+                    QFile f(fixture.filePath("duplicate-fixture/"+QString::fromLatin1(name)));
+                    if(!f.open(QIODevice::WriteOnly) || f.write(QString::fromLatin1(name)=="different"?"abd":"abc",3)!=3){app.exit(1);return;}
+                }
+                bridge.findDuplicates(QUrl::fromLocalFile(fixture.filePath("duplicate-fixture")));
+            }
             if(pages.at(step)=="Desktop Startup") {
                 if(!dir.mkpath("xdg-user/autostart") || !dir.mkpath("xdg-system/autostart")) {app.exit(1);return;}
                 const auto writeEntry=[&](const QString &relative,const QByteArray &content){
