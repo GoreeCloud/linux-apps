@@ -59,6 +59,28 @@ jobs:
           assert subprocess.run([exe,"process","terminate","1"],capture_output=True).returncode==2
           print("Extended read-only CLI smoke passed")
           PY
+      - name: Metadata-only storage CLI fixture
+        run: |
+          python3 - <<'PY'
+          import tempfile,subprocess,json,pathlib,os
+          exe="target/debug/gc-system"
+          with tempfile.TemporaryDirectory(prefix="gc-system-scan-") as d:
+              p=pathlib.Path(d)
+              (p/"sub").mkdir()
+              (p/"sub"/"data").write_bytes(b"abc")
+              os.link(p/"sub"/"data",p/"alias")
+              os.symlink("/etc",p/"outside")
+              with open(p/"sparse","wb") as f: f.truncate(1048576)
+              before={v.name:v.lstat().st_ino for v in p.iterdir()}
+              s=json.loads(subprocess.check_output([exe,"storage","scan",d,"--json"]))
+              assert s["logical_bytes"]==1048579 and s["unique_files"]==2 and s["duplicate_hardlinks"]==1 and s["symlinks_skipped"]==1 and not s["partial"]
+              assert s["allocated_bytes"]==sum(v.stat().st_blocks*512 for v in (p/"sub"/"data",p/"sparse"))
+              assert before=={v.name:v.lstat().st_ino for v in p.iterdir()}
+              assert subprocess.run([exe,"storage","scan","/","--json"],capture_output=True).returncode==1
+              assert subprocess.run([exe,"storage","scan",str(p/"outside"),"--json"],capture_output=True).returncode==1
+              assert subprocess.run([exe,"storage","scan",d],capture_output=True).returncode==2
+              print("Metadata-only scan fixture passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -95,3 +117,12 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
+      - name: Native six-view interaction and scan qualification
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          timeout 35s "$RUNNER_TEMP/system-ui/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/interaction.log" 2>&1 || { cat "$RUNNER_TEMP/interaction.log"; exit 1; }
+          cat "$RUNNER_TEMP/interaction.log"
+          grep -F 'Desktop self-test passed' "$RUNNER_TEMP/interaction.log"
+          ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/interaction.log"
