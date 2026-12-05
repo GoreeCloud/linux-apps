@@ -56,6 +56,8 @@ ApplicationWindow {
         } else mapSelected=index
     }
     function mapBack() {mapLevel=-1;mapSelected=-1}
+    property string autostartQuery: ""
+    property int autostartFilter: 0
     property string serviceQuery: ""
     property string serviceScope: "all"
     property bool failedOnly: false
@@ -97,7 +99,7 @@ ApplicationWindow {
         if (value < 1073741824) return (value/1048576).toFixed(1)+" MiB"
         return (value/1073741824).toFixed(2)+" GiB"
     }
-    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector"
+    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup"
     function navigate(name) {
         destination = name
         if (!manualPage) telemetry.refresh(name)
@@ -146,7 +148,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Services", "Startup", "Diagnostics"]
+                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Services", "Startup", "Desktop Startup", "Diagnostics"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -195,7 +197,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
             }
         }
     }
@@ -760,6 +762,80 @@ ApplicationWindow {
                 }
             }
             Label { visible: window.sample.kind==="process_tree" && window.sample.partial; text: "Partial snapshot: some rows or relationships may be missing."; color: window.soft; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        }
+    }
+    Component {
+        id: autostartPage
+        ColumnLayout {
+            id: startupView
+            spacing: 9
+            readonly property bool currentSample: window.sample.kind==="desktop_autostart"
+            readonly property var states: ["all","no_known_exclusion","conditional","hidden","desktop_excluded","unknown"]
+            readonly property var stateNames: ["All states","No known exclusion","Conditional","Hidden","Desktop excluded","Unknown"]
+            readonly property var rows: currentSample ? (window.sample.rows || []).filter(r=>
+                (window.autostartFilter===0 || r.state===states[window.autostartFilter]) &&
+                String(r.entry || "").toLowerCase().includes(window.autostartQuery.toLowerCase())) : []
+            Label { text: "Login startup entries"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: "Read-only desktop configuration inventory. User entries take precedence. No executable is checked or launched; no known exclusion is not proof of login execution."
+            }
+            Button {
+                text: "Inspect startup entries"
+                enabled: !telemetry.busy
+                onClicked: telemetry.refresh("Desktop Startup")
+                Accessible.name: "Read desktop autostart configuration"
+            }
+            Label {
+                visible: startupView.currentSample
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: window.sample.desktop_context_available ? "Desktop context present in this process" : "Desktop context unavailable; conditional entries require review"
+            }
+            Label {
+                visible: startupView.currentSample
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: (window.sample.shadowed_entries || 0)+" shadowed entries · "+(window.sample.roots_unavailable || 0)+" unavailable roots · "+(window.sample.roots_missing || 0)+" missing roots"
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                TextField {
+                    Layout.fillWidth: true
+                    placeholderText: "Filter startup entries"
+                    Accessible.name: "Filter startup entry labels"
+                    text: window.autostartQuery
+                    onTextEdited: window.autostartQuery=text
+                }
+                ComboBox {
+                    model: startupView.stateNames
+                    currentIndex: window.autostartFilter
+                    Accessible.name: "Startup state filter"
+                    onActivated: window.autostartFilter=currentIndex
+                }
+            }
+            Label { text: startupView.currentSample ? startupView.rows.length+" matching entries" : "Inspect entries to begin."; color: window.ink }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: "Entry label"; color: window.soft }
+                Label { Layout.preferredWidth: 58; text: "Scope"; color: window.soft }
+                Label { Layout.preferredWidth: 148; text: "Observation"; color: window.soft }
+            }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                model: startupView.rows
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width; height: 44; color: "transparent"
+                    RowLayout {
+                        anchors.fill: parent; anchors.rightMargin: 8
+                        Label { Layout.fillWidth: true; text: modelData.entry || ""; elide: Text.ElideRight; textFormat: Text.PlainText; color: window.ink }
+                        Label { Layout.preferredWidth: 58; text: modelData.scope || ""; color: window.soft }
+                        Label { Layout.preferredWidth: 148; text: startupView.stateNames[startupView.states.indexOf(modelData.state)] || "Unknown"; elide: Text.ElideRight; color: window.ink }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
+                }
+            }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Entry labels only; commands, paths and launch conditions are not exposed. No changes supported."; color: window.soft }
         }
     }
     Component {

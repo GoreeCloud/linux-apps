@@ -73,6 +73,7 @@ public:
         else if(requested=="Diagnostics"){args={"diagnose"}; expectedKind="diagnostics";}
         else if(requested=="Services"){args={"services","list"}; expectedKind="service_status";}
         else if(requested=="Startup"){args={"startup","status"}; expectedKind="startup_units";}
+        else if(requested=="Desktop Startup"){args={"startup","desktop"}; expectedKind="desktop_autostart";}
         else return;
         args.append("--json");
         launch(requested,args);
@@ -153,7 +154,7 @@ int main(int argc,char **argv) {
         QFile nested(fixture.filePath("alpha/nested/sample"));
         if(!nested.open(QIODevice::WriteOnly) || nested.write("defg",4)!=4) return 1;
         nested.close();
-        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Services","Startup","Diagnostics"};
+        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Cleaner","Hardware","Network","Services","Startup","Desktop Startup","Diagnostics"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -248,8 +249,25 @@ int main(int argc,char **argv) {
                 root->setProperty("serviceQuery","");
                 root->setProperty("failedOnly",false);
             }
+            if(pages.at(step)=="Desktop Startup") {
+                const auto rows=bridge.data().value("rows").toList();
+                bool hidden=false,conditional=false;
+                for(const auto &r:rows){
+                    const auto row=r.toMap();
+                    if(row.value("entry").toString()=="override.desktop" && row.value("state").toString()=="hidden") hidden=true;
+                    if(row.value("entry").toString()=="check.desktop" && row.value("state").toString()=="conditional") conditional=true;
+                }
+                if(rows.size()!=2 || !hidden || !conditional || bridge.data().value("shadowed_entries").toInt()!=1 ||
+                   bridge.data().value("partial").toBool() || bridge.data().value("operations_supported").toBool()){
+                    qWarning("Desktop qualification failed: autostart fixture"); app.exit(1); return;
+                }
+                root->setProperty("autostartFilter",3);
+                root->setProperty("autostartQuery","override");
+                root->setProperty("autostartFilter",0);
+                root->setProperty("autostartQuery","");
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: fourteen views, process filter/hierarchy/inspection, synthetic scan/map drill-down, isolated cleaner preview, hardware/network, services/startup and diagnostics"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: fifteen views, process filter/hierarchy/inspection, synthetic scan/map drill-down, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
@@ -258,6 +276,25 @@ int main(int argc,char **argv) {
             }
             if(pages.at(step)=="Inspector") bridge.inspectProcess(QString::number(QCoreApplication::applicationPid()));
             if(pages.at(step)=="Analysis") bridge.scanFolder(QUrl::fromLocalFile(fixture.path()),true);
+            if(pages.at(step)=="Desktop Startup") {
+                if(!dir.mkpath("xdg-user/autostart") || !dir.mkpath("xdg-system/autostart")) {app.exit(1);return;}
+                const auto writeEntry=[&](const QString &relative,const QByteArray &content){
+                    QFile f(fixture.filePath(relative));
+                    return f.open(QIODevice::WriteOnly) && f.write(content)==content.size() &&
+                        f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+                };
+                if(!QFile::setPermissions(fixture.filePath("xdg-user/autostart"),QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner) ||
+                   !QFile::setPermissions(fixture.filePath("xdg-system/autostart"),QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner) ||
+                   !writeEntry("xdg-user/autostart/override.desktop","[Desktop Entry]\nHidden=true\n") ||
+                   !writeEntry("xdg-system/autostart/override.desktop","[Desktop Entry]\nType=Application\nExec=never-run\n") ||
+                   !writeEntry("xdg-system/autostart/check.desktop","[Desktop Entry]\nType=Application\nExec=never-run\nTryExec=/never-check\n")){
+                    app.exit(1);return;
+                }
+                qputenv("XDG_CONFIG_HOME",fixture.filePath("xdg-user").toUtf8());
+                qputenv("XDG_CONFIG_DIRS",fixture.filePath("xdg-system").toUtf8());
+                qputenv("XDG_CURRENT_DESKTOP","GNOME");
+                bridge.refresh("Desktop Startup");
+            }
             if(pages.at(step)=="Cleaner") {
                 // Self-test only: route the explicit preview into the disposable fixture.
                 qputenv("XDG_CACHE_HOME",fixture.path().toUtf8());
