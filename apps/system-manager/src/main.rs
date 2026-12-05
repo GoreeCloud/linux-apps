@@ -1,7 +1,7 @@
 use gc_system::collect;
 use std::process::ExitCode;
 
-const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system --version\n  gc-system --help";
+const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system --version\n  gc-system --help";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,6 +60,27 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         }
+    }
+    if args.as_slice() == ["hardware", "status"] || args.as_slice() == ["network", "status"] {
+        if !json {
+            eprintln!("Observation requires --json.");
+            return ExitCode::from(2);
+        }
+        let result = if args[0] == "hardware" {
+            gc_system::hardware::hardware()
+        } else {
+            gc_system::hardware::network()
+        };
+        return match result {
+            Some(s) => {
+                println!("{s}");
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("Observation unavailable.");
+                ExitCode::from(1)
+            }
+        };
     }
     let extended = match args
         .iter()

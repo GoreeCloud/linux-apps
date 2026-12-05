@@ -2,6 +2,7 @@
 mod capacity;
 pub mod clean;
 pub mod extended;
+pub mod hardware;
 pub mod scan;
 use std::fs::File;
 use std::io::{self, Read};

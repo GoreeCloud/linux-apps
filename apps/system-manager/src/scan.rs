@@ -66,6 +66,20 @@ pub(crate) fn mount_id(f: &File) -> io::Result<u64> {
     Ok(id)
 }
 #[derive(Default, Debug)]
+struct Bucket {
+    files: usize,
+    logical: u64,
+    allocated: u64,
+}
+fn bucket(bytes: u64) -> usize {
+    match bytes {
+        0..=1_048_575 => 0,
+        1_048_576..=104_857_599 => 1,
+        104_857_600..=1_073_741_823 => 2,
+        _ => 3,
+    }
+}
+#[derive(Default, Debug)]
 pub struct Summary {
     entries: usize,
     files: usize,
@@ -79,6 +93,7 @@ pub struct Summary {
     unavailable: usize,
     partial: bool,
     capacity: Option<crate::capacity::Capacity>,
+    buckets: [Bucket; 4],
 }
 impl Summary {
     pub fn json(&self) -> String {
@@ -92,7 +107,20 @@ impl Summary {
                 .map(|c| c.json())
                 .unwrap_or_else(|| "null".into()),
         );
-        json.push('}');
+        let buckets = self
+            .buckets
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                format!(
+                    "{{\"index\":{i},\"files\":{},\"logical_bytes\":{},\"allocated_bytes\":{}}}",
+                    b.files, b.logical, b.allocated
+                )
+            })
+            .collect::<Vec<_>>();
+        json.push_str(",\"size_buckets\":[");
+        json.push_str(&buckets.join(","));
+        json.push_str("]}");
         json
     }
 }
@@ -180,6 +208,10 @@ impl Scanner {
                     self.result.partial = true;
                     return;
                 };
+                let b = &mut self.result.buckets[bucket(meta.len())];
+                b.logical += meta.len();
+                b.allocated += allocated - self.result.allocated;
+                b.files += 1;
                 self.result.logical = logical;
                 self.result.allocated = allocated;
                 self.result.files += 1;
@@ -257,6 +289,14 @@ mod tests {
         ));
         fs::create_dir(&p).unwrap();
         Fixture(p)
+    }
+    #[test]
+    fn bucket_boundaries() {
+        assert_eq!(bucket(0), 0);
+        assert_eq!(bucket(1_048_575), 0);
+        assert_eq!(bucket(1_048_576), 1);
+        assert_eq!(bucket(104_857_600), 2);
+        assert_eq!(bucket(1_073_741_824), 3);
     }
     #[test]
     fn scan_metadata_deduplicates_and_ignores_links() {

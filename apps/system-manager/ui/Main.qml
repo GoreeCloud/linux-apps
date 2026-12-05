@@ -95,14 +95,17 @@ ApplicationWindow {
             Layout.preferredWidth: 188
             Layout.fillHeight: true
             color: window.surface
-            ColumnLayout {
+            ScrollView {
                 anchors.fill: parent
-                anchors.margins: 16
+                anchors.margins: 12
+                contentWidth: availableWidth
+                ColumnLayout {
+                width: parent.width
                 spacing: 4
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "CPU", "Memory", "Storage", "Analysis", "Cleaner"]
+                    model: ["Overview", "Processes", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -117,9 +120,10 @@ ApplicationWindow {
                         contentItem: Text { text: parent.text; color: parent.checked ? window.selectedInk : window.ink; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter; leftPadding: 12; textFormat: Text.PlainText }
                     }
                 }
-                Item { Layout.fillHeight: true }
+                Item { Layout.preferredHeight: 8 }
                 Switch { text: "Dark appearance"; checked: window.darkMode; onToggled: window.darkMode=checked }
                 Label { text: "Development preview"; font.pixelSize: 11; color: window.soft }
+                }
             }
         }
         Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: window.line }
@@ -150,7 +154,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : tablePage
             }
         }
     }
@@ -277,6 +281,35 @@ ApplicationWindow {
                     }
                     Label { text: "Allocated bytes are not a guaranteed reclaimable-space estimate."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    Label { text: "File size distribution"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                    Label { text: "Unique regular files grouped by logical size"; color: window.soft }
+                    Repeater {
+                        model: window.sample.size_buckets || []
+                        ColumnLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 5
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label { text: ["Below 1 MiB","1–100 MiB","100 MiB–1 GiB","1 GiB and above"][modelData.index]; Layout.fillWidth: true; color: window.ink }
+                                Label { text: String(modelData.files)+" files"; color: window.soft }
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 7
+                                color: window.tonal
+                                radius: 3
+                                Rectangle {
+                                    height: parent.height
+                                    width: parent.width * (window.sample.logical_bytes>0 ? Math.min(1,Math.max(0,modelData.logical_bytes/window.sample.logical_bytes)) : 0)
+                                    radius: 3
+                                    color: window.accent
+                                }
+                            }
+                            Label { text: window.bytes(modelData.logical_bytes)+" logical · "+window.bytes(modelData.allocated_bytes)+" allocated"; color: window.soft; font.pixelSize: 12 }
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
                     Label { text: "Filesystem capacity"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
                     Metric {
                         Layout.fillWidth: true
@@ -345,6 +378,99 @@ ApplicationWindow {
                     Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft; text: "Not proof of inactivity or reclaimable space. Cleanup execution is intentionally unavailable." }
                 }
             }
+        }
+    }
+    Component {
+        id: hardwarePage
+        ScrollView {
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: parent.width
+                spacing: 12
+                Label { text: "Power and battery"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                Label { visible: !(window.sample.batteries || []).length; text: window.sample.power_available ? "No battery detected" : "Power supply data unavailable"; color: window.soft }
+                Repeater {
+                    model: window.sample.batteries || []
+                    ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Metric { Layout.fillWidth: true; label: "Battery "+modelData.index+" · "+modelData.status; value: window.pct(modelData.capacity_percent); fraction: window.available(modelData.capacity_percent) ? modelData.capacity_percent/100 : -1 }
+                        Label { text: "Reported cycles: "+(window.available(modelData.cycle_count) ? String(modelData.cycle_count) : "Unavailable"); color: window.soft }
+                        Label { text: "Energy: "+(window.available(modelData.energy_now_uwh) ? (modelData.energy_now_uwh/1000000).toFixed(2)+" Wh" : "Unavailable"); color: window.soft }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    }
+                }
+                Label { text: "Graphics"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                Label { visible: !(window.sample.gpus || []).length; text: window.sample.gpu_available ? "No DRM graphics entries" : "Graphics inventory unavailable"; color: window.soft }
+                Repeater {
+                    model: window.sample.gpus || []
+                    ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Metric { Layout.fillWidth: true; label: "Graphics "+modelData.index; value: window.pct(modelData.busy_percent); fraction: window.available(modelData.busy_percent) ? modelData.busy_percent/100 : -1 }
+                        Label { text: "PCI vendor / device: "+(modelData.vendor_id || "Unavailable")+" / "+(modelData.device_id || "Unavailable"); color: window.soft; textFormat: Text.PlainText }
+                        Label { text: "VRAM used / total: "+window.bytes(modelData.vram_used_bytes)+" / "+window.bytes(modelData.vram_total_bytes); color: window.soft }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    }
+                }
+                Label { text: "Thermal sensors"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                Label { visible: !(window.sample.thermal_zones || []).length; text: window.sample.thermal_available ? "No thermal zones detected" : "Thermal source unavailable"; color: window.soft }
+                Repeater {
+                    model: window.sample.thermal_zones || []
+                    RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Label { text: modelData.type; textFormat: Text.PlainText; Layout.fillWidth: true; color: window.ink }
+                        Label { text: window.available(modelData.celsius) ? modelData.celsius.toFixed(1)+" °C" : "Unavailable"; color: window.ink }
+                    }
+                }
+                Label { text: "Driver-reported observations; absent or invalid readings are unavailable."; wrapMode: Text.WordWrap; Layout.fillWidth: true; color: window.soft }
+            }
+        }
+    }
+    Component {
+        id: networkPage
+        ColumnLayout {
+            spacing: 8
+            Label { text: "Network interface traffic"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Rates from counter deltas · interface names and addresses omitted · per-interface counters may overlap."; color: window.soft }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: "Interface"; color: window.soft }
+                Label { Layout.preferredWidth: 106; text: "Receive"; color: window.soft }
+                Label { Layout.preferredWidth: 106; text: "Transmit"; color: window.soft }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                model: window.sample.rows || []
+                clip: true
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 66
+                    color: "transparent"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.rightMargin: 8
+                        Label { Layout.fillWidth: true; text: "Interface "+modelData.index+(modelData.loopback ? " (loopback)" : ""); color: window.ink; elide: Text.ElideRight }
+                        ColumnLayout {
+                            Layout.preferredWidth: 106
+                            Label { text: window.available(modelData.rx_bytes_per_second) ? window.bytes(modelData.rx_bytes_per_second)+"/s" : "Unavailable"; color: window.ink }
+                            Label { text: window.bytes(modelData.rx_bytes)+" total"; color: window.soft; font.pixelSize: 11 }
+                        }
+                        ColumnLayout {
+                            Layout.preferredWidth: 106
+                            Label { text: window.available(modelData.tx_bytes_per_second) ? window.bytes(modelData.tx_bytes_per_second)+"/s" : "Unavailable"; color: window.ink }
+                            Label { text: window.bytes(modelData.tx_bytes)+" total"; color: window.soft; font.pixelSize: 11 }
+                        }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
+                }
+            }
+            Label { visible: !(window.sample.rows || []).length && !telemetry.busy; text: "No interface readings available"; color: window.soft }
+            Label { text: window.available(window.sample.sample_ms) ? "Sample window: "+window.sample.sample_ms+" ms" : "Sample unavailable"; color: window.soft }
         }
     }
     Component {

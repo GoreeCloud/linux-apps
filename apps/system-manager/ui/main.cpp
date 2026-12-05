@@ -67,6 +67,8 @@ public:
         else if(requested=="Processes"){args={"process","list"}; expectedKind="same_uid_processes";}
         else if(requested=="Memory"){args={"memory","pressure"}; expectedKind="memory_detail";}
         else if(requested=="Storage"){args={"storage","list"}; expectedKind="block_devices";}
+        else if(requested=="Hardware"){args={"hardware","status"}; expectedKind="hardware_status";}
+        else if(requested=="Network"){args={"network","status"}; expectedKind="network_status";}
         else return;
         args.append("--json");
         launch(requested,args);
@@ -132,7 +134,7 @@ int main(int argc,char **argv) {
         QFile file(fixture.filePath("sample"));
         if(!file.open(QIODevice::WriteOnly) || file.write("abc",3)!=3) return 1;
         file.close();
-        QStringList pages={"Overview","CPU","Processes","Memory","Storage","Analysis","Cleaner"};
+        QStringList pages={"Overview","CPU","Processes","Memory","Storage","Analysis","Cleaner","Hardware","Network"};
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -154,7 +156,7 @@ int main(int argc,char **argv) {
             }
             if(pages.at(step)=="Analysis" &&
                (bridge.data().value("logical_bytes").toLongLong()!=3 ||
-                bridge.data().value("unique_files").toInt()!=1 || bridge.data().value("partial").toBool() || bridge.data().value("filesystem").toMap().value("total_bytes").toLongLong()<=0)) {
+                bridge.data().value("unique_files").toInt()!=1 || bridge.data().value("partial").toBool() || bridge.data().value("filesystem").toMap().value("total_bytes").toLongLong()<=0 || bridge.data().value("size_buckets").toList().size()!=4)) {
                 qWarning("Desktop qualification failed: scan result"); app.exit(1); return;
             }
             if(pages.at(step)=="Cleaner" &&
@@ -164,8 +166,14 @@ int main(int argc,char **argv) {
                 bridge.data().value("rows").toList().size()!=4)) {
                 qWarning("Desktop qualification failed: isolated cleaner preview"); app.exit(1); return;
             }
+            if(pages.at(step)=="Hardware" && (!bridge.data().contains("batteries") || !bridge.data().contains("thermal_zones") || !bridge.data().contains("gpus"))) {
+                qWarning("Desktop qualification failed: hardware schema"); app.exit(1); return;
+            }
+            if(pages.at(step)=="Network" && (!bridge.data().contains("rows") || bridge.data().value("sample_ms").toInt()<300)) {
+                qWarning("Desktop qualification failed: network schema"); app.exit(1); return;
+            }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: seven views, process filter, synthetic scan and isolated cleaner preview"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: nine views, process filter, synthetic scan, isolated cleaner preview and hardware/network schemas"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0);
             root->setProperty("width",step%2==0 ? 720 : 1050);
