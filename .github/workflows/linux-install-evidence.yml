@@ -17,3 +17,5 @@ jobs:
         run: |
           test "$(id -u)" -ne 0
           python3 -B -m unittest discover -s tools -p test_linux_install_evidence.py -v
+      - name: Verify private recovery support export fixtures
+        run: python3 -B -m unittest discover -s tools -p test_system_manager_recovery_support.py -v
