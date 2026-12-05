@@ -1,0 +1,36 @@
+use gc_system::collect;
+use std::process::ExitCode;
+
+const HELP: &str = "gc-system 0.1.0-dev\nRead-only Linux procfs telemetry (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system --version\n  gc-system --help";
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => { println!("{HELP}"); return ExitCode::SUCCESS; }
+        [a] if a == "--help" || a == "help" => { println!("{HELP}"); return ExitCode::SUCCESS; }
+        [a] if a == "--version" || a == "version" => { println!("gc-system {}", env!("CARGO_PKG_VERSION")); return ExitCode::SUCCESS; }
+        _ => {}
+    }
+    let json = args.last().is_some_and(|a| a == "--json");
+    if json { args.pop(); }
+    let (cpu, memory, uptime) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["status"] => (true, true, true),
+        ["cpu", "status"] => (true, false, false),
+        ["memory", "status"] => (false, true, false),
+        _ => { eprintln!("Unsupported command. Use --help."); return ExitCode::from(2); }
+    };
+    if !cfg!(target_os = "linux") { eprintln!("Linux required."); return ExitCode::from(1); }
+    let s = collect(cpu, memory, uptime);
+    let missing = (cpu && s.cpu_percent.is_none()) || (memory && s.memory.is_none()) || (uptime && s.uptime_seconds.is_none());
+    if json { println!("{}", s.json()); } else {
+        if cpu { println!("CPU: {}", s.cpu_percent.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "Unavailable".into())); }
+        if memory {
+            match s.memory {
+                Some(m) => println!("Memory: {} MiB used / {} MiB total; {} MiB available\nSwap: {} MiB used / {} MiB total", m.used_bytes()/1048576, m.total_bytes/1048576, m.available_bytes/1048576, (m.swap_total_bytes-m.swap_free_bytes)/1048576, m.swap_total_bytes/1048576),
+                None => println!("Memory: Unavailable"),
+            }
+        }
+        if uptime { println!("Uptime: {}", s.uptime_seconds.map(|v| format!("{v} seconds")).unwrap_or_else(|| "Unavailable".into())); }
+    }
+    if missing { ExitCode::from(1) } else { ExitCode::SUCCESS }
+}
