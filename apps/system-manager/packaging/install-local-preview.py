@@ -23,6 +23,10 @@ spec = importlib.util.spec_from_file_location("stage_helpers", Path(__file__).wi
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 safe_dir, read_regular, write_new = helpers.safe_dir, helpers.read_regular, helpers.write_new
+evidence_spec = importlib.util.spec_from_file_location(
+    "linux_install_evidence", Path(__file__).resolve().parents[3] / "tools/linux_install_evidence.py")
+evidence = importlib.util.module_from_spec(evidence_spec)
+evidence_spec.loader.exec_module(evidence)
 BRAND = "aa71881d307b204d62d0257a23db2f6b37e637bf"
 ICON_SHA = "3069fb4c7d7d70cf5e0c051a6ad295cf9de180af98290b8c72179e4a5f2e358c"
 FILES = ("goreecloud-system-manager", "gc-system", "pulse-frame.svg")
@@ -128,34 +132,87 @@ def verify_registration(root, desktop_dir, bin_dir):
             raise ValueError("command collision")
     return d,b,expected
 
-def select(root,name,desktop_dir,bin_dir):
-    """Only called after qualification and manifest verification."""
-    bundle=version_dir(root,name)
-    manifest(bundle)
-    before=current(root)
-    d,b,expected=verify_registration(root,desktop_dir,bin_dir)
-    created=[]
-    temp=root/(".selector-"+uuid.uuid4().hex)
+def select(root, name, desktop_dir, bin_dir, expected_commit, expected_digest, active_check=None):
+    """Select a pinned bundle and roll back if active evidence or health fails.
+
+    The CLI holds its exclusive cooperative lock throughout. No concurrent
+    external mutation or interruption by SIGKILL/power loss is guaranteed safe.
+    """
+    bundle = version_dir(root, name)
+    m, digest = manifest(bundle)
+    if m["source_commit"] != full_hash(expected_commit, 40) or digest != full_hash(expected_digest, 64):
+        raise ValueError("candidate pin mismatch")
+    before = current(root)
+    previous_digest = manifest(version_dir(root, before))[1] if before else None
+    d, b, expected = verify_registration(root, desktop_dir, bin_dir)
+    created = []
+    temp = root / (".selector-" + uuid.uuid4().hex)
+    switched = False
     try:
         if not os.path.lexists(d):
-            write_new(d,expected,0o600)
+            write_new(d, expected, 0o600)
             created.append(d)
         for n in FILES[:2]:
-            p=b/n
+            p = b / n
             if not os.path.lexists(p):
-                p.symlink_to(root/"current"/n)
+                p.symlink_to(root / "current" / n)
                 created.append(p)
-        temp.symlink_to("versions/"+name)
-        os.replace(temp,root/"current")
-    except Exception:
-        if os.path.lexists(temp):
-            temp.unlink()
-        for p in reversed(created):
-            p.unlink()
+        temp.symlink_to("versions/" + name)
+        os.replace(temp, root / "current")
+        switched = True
+        if current(root) != name:
+            raise ValueError("selector readback failed")
+        result = evidence.verify_layout(root, b, "system-manager", expected_commit, expected_digest)
+        if result["status"] != "installed_bytes_match":
+            raise ValueError("installed evidence check failed")
+        if active_check is not None:
+            active_check(b)
+        # Check again after executing the active aliases, before reporting success.
+        evidence.verify_layout(root, b, "system-manager", expected_commit, expected_digest)
+    except (Exception, KeyboardInterrupt) as failure:
+        try:
+            if switched:
+                if os.readlink(root / "current") != "versions/" + name:
+                    raise ValueError("selector changed externally; manual recovery required")
+                if before:
+                    if manifest(version_dir(root, before))[1] != previous_digest:
+                        raise ValueError("previous manifest changed; manual recovery required")
+                    temp.symlink_to("versions/" + before)
+                    os.replace(temp, root / "current")
+                    if current(root) != before:
+                        raise ValueError("rollback readback failed")
+                else:
+                    (root / "current").unlink()
+            if os.path.lexists(temp):
+                temp.unlink()
+            for p in reversed(created):
+                # Do not remove an externally replaced registration.
+                if p == d:
+                    if p.is_symlink() or read_regular(p) != expected:
+                        raise ValueError("desktop registration changed; manual recovery required")
+                elif not p.is_symlink() or os.readlink(p) != str(root / "current" / p.name):
+                    raise ValueError("command registration changed; manual recovery required")
+                p.unlink()
+        except Exception as rollback_failure:
+            raise ValueError("activation failed; rollback incomplete: " + str(rollback_failure)) from failure
         raise
-    if current(root)!=name:
-        raise ValueError("selector readback failed")
     return before
+
+
+def qualify_active(bin_dir):
+    """Run the reviewed CLI and GUI through the actual installed entrypoints."""
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
+    cli = subprocess.run([str(bin_dir / FILES[1]), "--version"], timeout=5,
+                         capture_output=True, text=True)
+    if cli.returncode or not cli.stdout.strip():
+        raise ValueError("installed CLI version check failed")
+    p = subprocess.run([str(bin_dir / FILES[0]), "--self-test"], env=env,
+                       timeout=40, capture_output=True, text=True)
+    log = p.stdout + p.stderr
+    if p.returncode or "Official Pulse Frame source and 16/32/48/128 px renders verified" not in log or "Desktop self-test passed" not in log or re.search(r"TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop|QQmlApplicationEngine failed|Cannot create delegate|destroyed during incubation", log, re.I):
+        raise ValueError("installed GUI self-test failed")
+    print("Active CLI and GUI qualification passed", file=sys.stderr)
+
 
 def qualify(bundle):
     # Only operator-reviewed build, pinned manifest, no shell.
@@ -184,8 +241,9 @@ def activate(root,args):
     qualify(bundle)
     if manifest(bundle)[1]!=h:
         raise ValueError("bundle changed during qualification")
-    old=select(root,args.version,args.desktop_dir,args.bin_dir)
-    print(json.dumps({"current":current(root),"previous":old,"manifest_sha256":h}))
+    old=select(root,args.version,args.desktop_dir,args.bin_dir,m["source_commit"],h,qualify_active)
+    print(json.dumps({"current":current(root),"previous":old,"manifest_sha256":h,
+                      "installed_bytes_verified":True,"active_smoke_passed":True}))
 
 def main():
     if os.getuid()==0 or os.getuid()!=os.geteuid():
