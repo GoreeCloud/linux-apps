@@ -111,10 +111,13 @@ def verify(home, app, commit, manifest_digest):
         if name != "pulse-frame.svg":
             require((directory / name).stat(follow_symlinks=False).st_mode & stat.S_IXUSR,
                     "payload is not owner executable: " + name)
-    launcher = home / ".local/bin" / ("goreecloud-" + app)
-    require(launcher.is_symlink() and launcher.resolve(strict=True)
-            == (directory / ("goreecloud-" + app)).resolve(strict=True),
-            "default launcher does not resolve to verified payload")
+    for name in names:
+        if name == "pulse-frame.svg":
+            continue
+        launcher = home / ".local/bin" / name
+        require(launcher.is_symlink() and launcher.resolve(strict=True)
+                == (directory / name).resolve(strict=True),
+                "default entrypoint does not resolve to verified payload: " + name)
     require(os.readlink(current) == target, "current pointer changed during check")
     return {"application": app, "source_commit": commit,
             "manifest_sha256": manifest_digest, "payload_files_verified": len(names),
