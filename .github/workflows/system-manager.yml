@@ -1,0 +1,40 @@
+name: System Manager Linux
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/system-manager
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustc --version && cargo --version
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Offline tests
+        run: cargo test --locked --offline
+      - name: Static lint
+        run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --locked --offline
+      - name: Live read-only CLI
+        run: |
+          target/debug/gc-system --version
+          target/debug/gc-system status --json > status.json
+          python3 -c 'import json; s=json.load(open("status.json")); assert s["schema_version"]==1; assert 0<=s["cpu_percent"]<=100; m=s["memory"]; assert m["total_bytes"]==m["used_bytes"]+m["available_bytes"]; assert s["uptime_seconds"]>=0'
+          target/debug/gc-system cpu status
+          target/debug/gc-system memory status
+          set +e
+          target/debug/gc-system clean apply
+          code=$?
+          set -e
+          test "$code" -eq 2

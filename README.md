@@ -1,7 +1,14 @@
 # linux-apps
-monorepo for linux only applications and services
 
-Initial repository baseline for Linux-only applications and services; no application code or release is included yet.
+Monorepo for Linux-only applications and services.
+
+## Applications
+
+- [GoreeCloud System Manager](apps/system-manager/README.md) — read-only Rust telemetry and CLI foundation; desktop UI and management features planned.
+
+## Documentation
+
+[Roadmap](docs/ROADMAP.md) · [Features](docs/FEATURES.md) · [Objectives](docs/OBJECTIVES.md)
 
 ## License
 
