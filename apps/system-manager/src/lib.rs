@@ -1,4 +1,5 @@
 //! Read-only Linux telemetry. No shell, network, writes or privilege escalation.
+pub mod autostart;
 mod capacity;
 pub mod clean;
 pub mod diagnostics;

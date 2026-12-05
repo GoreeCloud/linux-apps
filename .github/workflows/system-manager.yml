@@ -230,6 +230,36 @@ jobs:
               assert subprocess.run([exe,"storage","map",d],capture_output=True).returncode==2
               print("Folder map accounting and label safety passed")
           PY
+      - name: Desktop autostart precedence and read-only fixture
+        run: |
+          python3 - <<'PY'
+          import tempfile,pathlib,subprocess,json,os
+          os.umask(0o077)
+          exe=str(pathlib.Path("target/debug/gc-system").resolve())
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d); u=p/"user"/"autostart"; s=p/"system"/"autostart"
+              u.mkdir(parents=True); s.mkdir(parents=True)
+              common="[Desktop Entry]\nType=Application\nExec=do-not-run-secret\n"
+              for name,body in {"override":common,"normal":common,"excluded":common+"OnlyShowIn=KDE;\n","try":common+"TryExec=/private/never-check\n","unsafe":common,"malformed":common+"Hidden=true\nHidden=false\n"}.items():
+                  (s/(name+".desktop")).write_text(body)
+              (u/"override.desktop").write_text("[Desktop Entry]\nHidden=true\n")
+              (u/"unsafe.desktop").symlink_to(s/"unsafe.desktop")
+              env=dict(os.environ,XDG_CONFIG_HOME=str(u.parent),XDG_CONFIG_DIRS=str(s.parent),XDG_CURRENT_DESKTOP="GNOME")
+              raw=subprocess.check_output([exe,"startup","desktop","--json"],env=env,text=True)
+              a=json.loads(raw); r={x["entry"]:x["state"] for x in a["rows"]}
+              assert r=={"override.desktop":"hidden","normal.desktop":"no_known_exclusion","excluded.desktop":"desktop_excluded","try.desktop":"conditional","unsafe.desktop":"unknown","malformed.desktop":"unknown"}
+              assert a["kind"]=="desktop_autostart" and a["partial"] and a["shadowed_entries"]==2 and not a["operations_supported"]
+              assert all(x not in raw for x in ("do-not-run-secret","/private",d))
+              assert all(set(x)=={"entry","scope","state"} for x in a["rows"])
+              for cmd in [["startup","desktop"],["startup","disable","override.desktop","--json"]]:
+                  assert subprocess.run([exe,*cmd],capture_output=True,env=env).returncode==2
+              u.chmod(0o777)
+              b=json.loads(subprocess.check_output([exe,"startup","desktop","--json"],env=env,text=True))
+              assert b["partial"] and b["roots_unavailable"]==1
+              assert all(x["state"]=="unknown" for x in b["rows"])
+              assert (u/"override.desktop").read_text()=="[Desktop Entry]\nHidden=true\n"
+              print("Desktop autostart precedence and read-only fixture passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -266,7 +296,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native fourteen-view interaction and storage map qualification
+      - name: Native fifteen-view interaction and desktop startup qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
