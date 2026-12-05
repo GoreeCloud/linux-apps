@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QRegularExpression>
+#include <QVariantMap>
+#include <QVariantList>
+#include <QDebug>
+#include <unistd.h>
+
+class Backend final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QVariantList rows READ rows NOTIFY changed)
+    Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
+public:
+    Backend() {
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, this, [this] { failed=true; child.kill(); });
+        connect(&child, &QProcess::readyReadStandardOutput, this, &Backend::drain);
+        connect(&child, &QProcess::readyReadStandardError, this, [this]{ child.readAllStandardError(); });
+        connect(&child, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+            if(e==QProcess::FailedToStart) fail();
+        });
+        connect(&child, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus status) {
+            timer.stop(); drain();
+            if(failed || code!=0 || status!=QProcess::NormalExit) { fail(); return; }
+            QJsonParseError parse;
+            const auto doc=QJsonDocument::fromJson(buffer,&parse);
+            const auto o=doc.object();
+            if(parse.error!=QJsonParseError::NoError || !doc.isObject()
+                || o.value("schema_version").toInt()!=1 || o.value("kind").toString()!=expected) {
+                fail(); return;
+            }
+            if(expected=="installed_packages") {
+                if(!o.value("rows").isArray() || o.value("complete_for_all_sources")!=QJsonValue(false)) { fail(); return; }
+                inventory=o.value("rows").toArray().toVariantList();
+            } else {
+                if(o.value("target").toObject().value("id").toString()!=target
+                   || o.value("execution_allowed")!=QJsonValue(false)
+                   || o.value("lock_bound")!=QJsonValue(false)
+                   || o.value("solver_verified")!=QJsonValue(false)
+                   || o.value("solver_observed")!=QJsonValue(true)
+                   || o.value("preserve_personal_data")!=QJsonValue(true)
+                   || o.value("preserve_configuration")!=QJsonValue(true)
+                   || !o.value("affected").isArray()
+                   || (o.value("state").toString()!="review_only" && o.value("state").toString()!="blocked")) {
+                    fail(); return;
+                }
+                result=o.toVariantMap();
+            }
+            active=false; message.clear(); emit changed();
+        });
+    }
+    ~Backend() override {
+        if(child.state()!=QProcess::NotRunning){ child.kill(); child.waitForFinished(1000); }
+    }
+    bool busy() const { return active; }
+    QString error() const { return message; }
+    QVariantList rows() const { return inventory; }
+    QVariantMap preview() const { return result; }
+    Q_INVOKABLE void refresh() {
+        if(active) return;
+        inventory.clear(); result.clear(); target.clear();
+        launch("installed_packages", {"apps","list","--format","json"});
+    }
+    Q_INVOKABLE void clearPreview() {
+        if(active) return;
+        result.clear(); message.clear(); emit changed();
+    }
+    Q_INVOKABLE void simulate(const QString &id) {
+        if(active) return;
+        result.clear();
+        static const QRegularExpression identity(
+            QStringLiteral("\\A[a-z0-9][a-z0-9+.-]{1,254}:[a-z0-9][a-z0-9-]{0,63}\\z"));
+        bool allowed=false;
+        if(identity.match(id).hasMatch()) {
+            for(const auto &row: inventory) {
+                const auto p=row.toMap();
+                if(p.value("id").toString()==id && p.value("protected_or_uncertain").isValid()
+                    && !p.value("protected_or_uncertain").toBool()) { allowed=true; break; }
+            }
+        }
+        if(!allowed) { message="Protected, uncertain or unknown package. Preview refused."; emit changed(); return; }
+        target=id;
+        launch("apt_removal_preview", {"remove",id,"--dry-run","--simulate-apt"});
+    }
+signals:
+    void changed();
+private:
+    void drain() {
+        const auto bytes=child.readAllStandardOutput();
+        if(bytes.size()>limit-buffer.size()) { failed=true; child.kill(); }
+        else buffer+=bytes;
+    }
+    void fail() {
+        timer.stop(); result.clear();
+        if(expected=="installed_packages") inventory.clear();
+        active=false; message="Read-only operation unavailable or refused. Refresh and review again.";
+        emit changed();
+    }
+    void launch(const QString &kind,const QStringList &args) {
+        expected=kind;
+        const auto executable=QCoreApplication::applicationDirPath()+"/gc-uninstaller";
+        const QFileInfo info(executable);
+        if(::geteuid()==0 || !info.isFile() || !info.isExecutable() || info.isSymLink()) { fail(); return; }
+        failed=false; active=true; message.clear(); buffer.clear(); emit changed();
+        QProcessEnvironment env;
+        env.insert("PATH","/usr/bin:/bin"); env.insert("LC_ALL","C");
+        child.setProcessEnvironment(env);
+        child.setProgram(executable); child.setArguments(args);
+        child.setWorkingDirectory(QCoreApplication::applicationDirPath());
+        timer.start(kind=="installed_packages"?8000:28000);
+        child.start(QIODevice::ReadOnly);
+    }
+    static constexpr qsizetype limit=8*1024*1024;
+    QProcess child;
+    QTimer timer;
+    QByteArray buffer;
+    QVariantList inventory;
+    QVariantMap result;
+    QString expected,target,message;
+    bool active=false,failed=false;
+};
+
+int main(int argc,char **argv) {
+    if(::geteuid()==0) return 2;
+    QGuiApplication app(argc,argv);
+    QQuickStyle::setStyle("Basic");
+    QFile tokens(":/tokens.json");
+    if(!tokens.open(QIODevice::ReadOnly)) return 1;
+    const auto design=QJsonDocument::fromJson(tokens.readAll()).object();
+    if(design.isEmpty()) return 1;
+    Backend backend;
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("backend",&backend);
+    engine.rootContext()->setContextProperty("designTokens",design.toVariantMap());
+    engine.load(QUrl("qrc:/Main.qml"));
+    if(engine.rootObjects().isEmpty()) return 1;
+    if(app.arguments().contains("--self-test")) {
+        auto *root=engine.rootObjects().first();
+        int phase=0;
+        QString selected;
+        QTimer poll;
+        QObject::connect(&poll,&QTimer::timeout,&app,[&]{
+            if(backend.busy()) return;
+            if(phase==0) {
+                if(!backend.error().isEmpty() || backend.rows().isEmpty()) { app.exit(1); return; }
+                const int total=root->property("visibleCount").toInt();
+                root->setProperty("query","zz_gc_no_match_7c1a");
+                if(total<1 || root->property("visibleCount").toInt()!=0) { app.exit(1); return; }
+                root->setProperty("query","");
+                if(root->property("visibleCount").toInt()!=total) { app.exit(1); return; }
+                root->setProperty("darkMode",true);
+                root->setProperty("width",760);
+                backend.simulate("apt:amd64");
+                if(backend.error().isEmpty() || backend.busy()) { app.exit(1); return; }
+                backend.clearPreview();
+                for(const auto &r:backend.rows()) {
+                    auto p=r.toMap();
+                    if(QStringList{"jq","tree","zip","unzip"}.contains(p.value("name").toString())
+                       && !p.value("protected_or_uncertain").toBool()) {
+                        selected=p.value("id").toString(); break;
+                    }
+                }
+                if(selected.isEmpty()) { app.exit(1); return; }
+                root->setProperty("selectedId",selected);
+                phase=1; backend.simulate(selected);
+            } else {
+                const auto r=backend.preview();
+                if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool()
+                   || r.value("target").toMap().value("id").toString()!=selected
+                   || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
+                poll.stop();
+                qInfo("Desktop self-test passed: inventory, search, compact dark layout, protected refusal and APT preview");
+                app.exit(0);
+            }
+        });
+        QTimer::singleShot(40000,&app,[&]{ app.exit(1); });
+        poll.start(100);
+        return app.exec();
+    }
+    return app.exec();
+}
+#include "main.moc"

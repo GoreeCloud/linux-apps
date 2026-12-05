@@ -56,3 +56,38 @@ jobs:
           assert before == open("/var/lib/dpkg/status", "rb").read()
           print("Native APT read-only simulation and protected-target refusal passed")
           PY
+  qtquick-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build native Rust CLI
+        working-directory: apps/uninstaller
+        run: cargo build --release --locked --offline
+      - name: Runner-only Qt dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl-dev libopengl-dev libegl-dev libxkbcommon-dev
+      - name: Exact Qt SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/pip" install --disable-pip-version-check --no-cache-dir "aqtinstall==3.3.0"
+          "$RUNNER_TEMP/aqt-venv/bin/aqt" install-qt linux desktop 6.12.0 linux_gcc_64 --outputdir "$RUNNER_TEMP/Qt"
+      - name: Build desktop
+        working-directory: apps/uninstaller
+        run: |
+          cmake -S ui -B "$RUNNER_TEMP/uninstaller-ui" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.12.0/gcc_64" -DGC_UNINSTALLER_CLI="$PWD/target/release/gc-uninstaller" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/uninstaller-ui" --parallel 2
+      - name: Native offscreen interaction
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          sha256sum /var/lib/dpkg/status > "$RUNNER_TEMP/dpkg-before"
+          timeout 50s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" --self-test >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
+          cat "$RUNNER_TEMP/ui.log"
+          grep -F "Desktop self-test passed" "$RUNNER_TEMP/ui.log"
+          ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/ui.log"
+          sha256sum --check "$RUNNER_TEMP/dpkg-before"

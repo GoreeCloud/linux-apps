@@ -1,0 +1,239 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: window
+    width: 1100
+    height: 740
+    minimumWidth: 760
+    minimumHeight: 540
+    visible: true
+    title: "GoreeCloud Uninstaller"
+    property bool darkMode: false
+    property string query: ""
+    property string selectedId: ""
+    property int filterIndex: 0
+    property int sortIndex: 0
+    readonly property var theme: designTokens.semantic[darkMode ? "dark" : "light"]
+    readonly property var brand: designTokens.accent[darkMode ? "dark" : "light"]
+    readonly property color canvas: theme.canvas
+    readonly property color ink: theme.text
+    readonly property color muted: theme["text-soft"]
+    readonly property color surface: theme.surface
+    readonly property color line: theme["outline-soft"]
+    readonly property color selection: brand["brand-container"]
+    readonly property color accent: brand.brand
+    readonly property var selected: backend.rows.find(r => r.id === selectedId) || ({})
+    readonly property var plan: backend.preview.target && backend.preview.target.id === selectedId ? backend.preview : ({})
+    readonly property var filtered: {
+        const q=query.trim().toLowerCase()
+        let result=backend.rows.filter(r => (!q || (r.id+" "+r.version).toLowerCase().includes(q))
+                   && (filterIndex===0 || (filterIndex===1 ? !r.protected_or_uncertain : r.protected_or_uncertain)))
+        if(sortIndex===1) result.sort((a,b) => (b.installed_kib ?? -1)-(a.installed_kib ?? -1) || a.id.localeCompare(b.id))
+        return result
+    }
+    readonly property int visibleCount: filtered.length
+    color: canvas
+    palette.window: canvas
+    palette.windowText: ink
+    palette.text: ink
+    palette.base: surface
+    palette.button: surface
+    palette.buttonText: ink
+    palette.highlight: accent
+    palette.highlightedText: brand["on-brand"]
+    function sizeText(value) {
+        return typeof value === "number" && isFinite(value) ? (value/1024).toFixed(1)+" MiB" : "Unknown"
+    }
+    function choose(id) {
+        if(backend.busy) return
+        selectedId=id
+        backend.clearPreview()
+    }
+    Component.onCompleted: backend.refresh()
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 24
+        spacing: 12
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: "Uninstaller"; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
+                Label { text: "Local packages · APT / dpkg"; color: window.muted }
+            }
+            Switch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
+            Button {
+                text: "Refresh"
+                enabled: !backend.busy
+                onClicked: { window.selectedId=""; backend.refresh() }
+                Accessible.name: "Refresh installed packages"
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            text: "Preview only — applications and personal files will not be removed."
+            color: window.muted
+            wrapMode: Text.WordWrap
+        }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+        RowLayout {
+            Layout.fillWidth: true
+            TextField {
+                Layout.fillWidth: true
+                placeholderText: "Search packages or versions"
+                text: window.query
+                onTextEdited: window.query=text
+                maximumLength: 128
+                Accessible.name: "Search installed packages"
+            }
+            ComboBox {
+                Layout.preferredWidth: 150
+                model: ["All packages","Reviewable","Protected"]
+                currentIndex: window.filterIndex
+                onActivated: window.filterIndex=currentIndex
+                Accessible.name: "Filter package protection"
+            }
+            ComboBox {
+                Layout.preferredWidth: 112
+                model: ["Name","Size"]
+                currentIndex: window.sortIndex
+                onActivated: window.sortIndex=currentIndex
+                Accessible.name: "Sort packages"
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Label { Layout.fillWidth: true; text: window.visibleCount+" of "+backend.rows.length+" packages"; color: window.muted }
+            Label { text: backend.busy ? "Reading local state…" : "Read-only"; color: window.muted }
+        }
+        Label {
+            visible: backend.error.length>0
+            text: backend.error
+            color: window.theme.warning
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 16
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; text: "Package / version"; color: window.muted }
+                    Label { Layout.preferredWidth: 84; text: "Size"; color: window.muted }
+                }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                ListView {
+                    id: packages
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: window.filtered
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: ItemDelegate {
+                        id: entry
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 56
+                        enabled: !backend.busy
+                        highlighted: window.selectedId===modelData.id
+                        Accessible.name: modelData.id+", version "+modelData.version+(modelData.protected_or_uncertain?", protected or uncertain":"")
+                        onClicked: window.choose(modelData.id)
+                        background: Rectangle {
+                            color: entry.highlighted ? window.selection : entry.hovered ? window.theme["surface-tonal"] : "transparent"
+                            radius: parseInt(designTokens.radius.sm)
+                            border.width: entry.activeFocus ? 2 : 0
+                            border.color: window.accent
+                        }
+                        contentItem: RowLayout {
+                            spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text { Layout.fillWidth: true; text: entry.modelData.id; elide: Text.ElideRight; textFormat: Text.PlainText; font.weight: Font.DemiBold; color: window.ink }
+                                Text { Layout.fillWidth: true; text: entry.modelData.version+(entry.modelData.protected_or_uncertain?" · Protected":""); elide: Text.ElideRight; textFormat: Text.PlainText; color: window.muted; font.pixelSize: 12 }
+                            }
+                            Text { Layout.preferredWidth: 84; text: window.sizeText(entry.modelData.installed_kib); color: window.ink; font.pixelSize: 12 }
+                        }
+                    }
+                }
+                Label { visible: window.visibleCount===0 && !backend.busy; text: "No matching packages"; color: window.muted }
+            }
+            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: window.line }
+            ScrollView {
+                Layout.preferredWidth: window.width<900 ? 280 : 350
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 12
+                    Label { text: "Package details"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                    Label {
+                        visible: !window.selected.id
+                        text: "Select a package to inspect its version, source and removal impact."
+                        Layout.fillWidth: true
+                        color: window.muted
+                        wrapMode: Text.WordWrap
+                    }
+                    ColumnLayout {
+                        visible: !!window.selected.id
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Label { text: window.selected.id || ""; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink }
+                        Repeater {
+                            model: [{label:"Version",value:window.selected.version || "Unknown"},{label:"Source",value:"dpkg / system"},{label:"Installed size",value:window.sizeText(window.selected.installed_kib)}]
+                            ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: modelData.label; color: window.muted; font.pixelSize: 12 }
+                                Label { text: modelData.value; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: window.ink }
+                            }
+                        }
+                        Label { visible: !!window.selected.protected_or_uncertain; text: "Protected or uncertain — simulation blocked."; color: window.theme.warning; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                        Button {
+                            text: "Preview removal"
+                            Layout.fillWidth: true
+                            enabled: !backend.busy && !!window.selected.id && !window.selected.protected_or_uncertain
+                            onClicked: backend.simulate(window.selectedId)
+                            Accessible.name: "Simulate removal without changes"
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                        Label { text: "Removal impact"; color: window.ink; font.weight: Font.DemiBold }
+                        Label {
+                            text: window.plan.kind ? (window.plan.state==="blocked" ? "Blocked: protected dependency" : "Simulation complete · review only") : "No simulation for this selection."
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.plan.state==="blocked" ? window.theme.warning : window.muted
+                        }
+                        Label { visible: !!window.plan.kind; text: (window.plan.affected || []).length+" affected packages · "+window.sizeText(window.plan.reported_installed_kib)+" reported"; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.ink }
+                        ListView {
+                            visible: !!window.plan.kind
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(220, (window.plan.affected || []).length*40)
+                            clip: true
+                            model: window.plan.affected || []
+                            ScrollBar.vertical: ScrollBar {}
+                            delegate: Label {
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 40
+                                text: modelData.id+(modelData.protected_or_uncertain?" · Protected":"")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                                color: window.ink
+                            }
+                        }
+                        Label { text: "Personal data and configuration retained. Reclaimable space is unknown. No execution authorization."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted }
+                    }
+                }
+            }
+        }
+    }
+}

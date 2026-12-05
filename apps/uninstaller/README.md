@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.2. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.3. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -20,6 +20,19 @@ target/debug/gc-uninstaller remove <installed-name:architecture> --dry-run --sim
 
 Use actual installed identity from local list, not placeholder text. Keep private inventory local. The dpkg reader is not a complete application catalog: packages can include libraries and background services; other sources are not enumerated. Installed size is package metadata, not reclaimable bytes. The preliminary protection classification is not sufficient for executing removal. A failed read or invalid metadata fails closed; this is not a lock-bound snapshot.
 
+## Native desktop candidate
+
+Qt Quick 6.12.0 workspace with searchable, sortable package list, protected filtering, details and opt-in removal simulation. Unprivileged asynchronous fixed-command bridge validates JSON, selected identity and non-execution flags. Offline GC UI alpha token snapshot. Build after the Rust release binary:
+
+```sh
+cargo build --release --locked --offline
+cmake -S ui -B build-ui -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.0/gcc_64 -DGC_UNINSTALLER_CLI="$PWD/target/release/gc-uninstaller"
+cmake --build build-ui --parallel 2
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build-ui/goreecloud-uninstaller --self-test
+```
+
+Native visual, accessibility, distro and packaging gates remain. No install or release claimed.
+
 ## Next gates
 
-Further qualify the APT preview across representative distributions; require manager locks, complete protected resource policy, typed authorization, recovery, and disposable-VM tests before any mutation. Add RPM/Pacman/Flatpak/Snap/AppImage adapters, Qt Quick 6.12.0 desktop UI using verified GoreeCloud UI, DeepScan, services, recovery, and MIPS qualification. No release or installation claimed.
+Further qualify the APT preview across representative distributions; require manager locks, complete protected resource policy, typed authorization, recovery, and disposable-VM tests before any mutation. Add RPM/Pacman/Flatpak/Snap/AppImage adapters, native desktop acceptance, DeepScan, services, recovery, and MIPS qualification. No release or installation claimed.
