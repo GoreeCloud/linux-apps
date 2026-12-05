@@ -516,7 +516,7 @@ ApplicationWindow {
                         Label {
                             visible: modelData.state==="review"
                             Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.ink
-                            text: modelData.suggestion; textFormat: Text.PlainText
+                            text: modelData.suggestion || ""; textFormat: Text.PlainText
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
                     }
