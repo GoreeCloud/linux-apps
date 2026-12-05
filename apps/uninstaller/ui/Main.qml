@@ -33,6 +33,10 @@ ApplicationWindow {
     readonly property int directDependencyCount: (dependencyEvidence.direct || []).length
     readonly property int reverseDependencyCount: (dependencyEvidence.reverse || []).length
     property bool reverseRelations: false
+    readonly property int launcherCount: (backend.launchers.rows || []).length
+    property bool showAllLaunchers: false
+    property string launcherQuery: ""
+    readonly property var filteredLaunchers: (backend.launchers.rows || []).filter(r => (showAllLaunchers || (!r.hidden && !r.no_display && !r.desktop_restricted)) && (r.name+" "+r.desktop_id+" "+(r.package_id || "")+" "+r.categories.join(" ")).toLowerCase().includes(launcherQuery.trim().toLowerCase()))
     readonly property var filtered: {
         const q=query.trim().toLowerCase()
         let result=backend.rows.filter(r => (!q || (r.id+" "+r.version+" "+r.source+" "+r.scope).toLowerCase().includes(q))
@@ -59,6 +63,41 @@ ApplicationWindow {
         selectedId=id
         backend.clearPreview()
     }
+    Dialog {
+        id: appDialog
+        title: "System applications"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(window.width-48,680)
+        height: Math.min(window.height-48,580)
+        standardButtons: Dialog.Close
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: "System desktop-entry evidence only. No application will be launched. User and other package sources are not scanned." }
+            TextField { Layout.fillWidth: true; placeholderText: "Search name, package or category"; text: window.launcherQuery; onTextEdited: window.launcherQuery=text; Accessible.name: "Search system applications" }
+            CheckBox { text: "Include hidden and desktop-restricted entries"; checked: window.showAllLaunchers; onToggled: window.showAllLaunchers=checked }
+            Label { Layout.fillWidth: true; color: window.muted; text: backend.busy ? "Reading system launcher records…" : (backend.error || window.filteredLaunchers.length+" of "+window.launcherCount+" recorded launchers") }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                model: window.filteredLaunchers
+                ScrollBar.vertical: ScrollBar {}
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: ListView.view.width; height: 66
+                    enabled: !backend.busy && modelData.ownership_record_matched
+                    Accessible.name: modelData.name+", "+(modelData.package_id || "ownership uncertain")
+                    onClicked: { appDialog.close(); window.choose(modelData.package_id) }
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Label { Layout.fillWidth: true; text: modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink; font.weight: Font.DemiBold }
+                        Label { Layout.fillWidth: true; text: (modelData.package_id || "Ownership uncertain")+" · "+modelData.categories.join(", "); textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
+                        Label { Layout.fillWidth: true; text: modelData.icon_theme_name ? "Icon: "+modelData.icon_theme_name : "No safe theme icon name"; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
+                    }
+                }
+            }
+        }
+    }
     Component.onCompleted: backend.refresh()
     ColumnLayout {
         anchors.fill: parent
@@ -71,6 +110,12 @@ ApplicationWindow {
                 spacing: 4
                 Label { text: "Uninstaller"; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
                 Label { text: "Local software · five package sources"; color: window.muted }
+            }
+            Button {
+                text: "Applications"
+                enabled: !backend.busy
+                onClicked: { window.launcherQuery=""; window.showAllLaunchers=false; appDialog.open(); backend.inspectLaunchers() }
+                Accessible.name: "Inspect system graphical applications"
             }
             Switch { text: "Dark"; checked: window.darkMode; onToggled: window.darkMode=checked; Accessible.name: "Dark appearance" }
             Button {

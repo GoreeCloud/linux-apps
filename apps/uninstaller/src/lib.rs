@@ -3,6 +3,7 @@ pub mod apt;
 pub mod catalog;
 pub mod deepscan;
 pub mod dependencies;
+pub mod launchers;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;

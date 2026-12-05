@@ -28,6 +28,7 @@ class Backend final : public QObject {
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
     Q_PROPERTY(QVariantMap evidence READ evidence NOTIFY changed)
     Q_PROPERTY(QVariantMap dependencies READ dependencies NOTIFY changed)
+    Q_PROPERTY(QVariantMap launchers READ launchers NOTIFY changed)
 public:
     Backend() {
         timer.setSingleShot(true);
@@ -52,6 +53,18 @@ public:
                 if(!o.value("rows").isArray() || !o.value("sources").isArray() || o.value("complete_for_all_sources")!=QJsonValue(false) || o.value("execution_allowed")!=QJsonValue(false)) { fail(); return; }
                 observations=o.value("sources").toArray().toVariantList();
                 inventory=o.value("rows").toArray().toVariantList();
+            } else if(expected=="system_launcher_evidence") {
+                if(o.value("execution_allowed")!=QJsonValue(false) || o.value("launch_allowed")!=QJsonValue(false) || o.value("complete_for_all_launchers")!=QJsonValue(false) || o.value("user_directories_scanned")!=QJsonValue(false) || !o.value("rows").isArray() || o.value("row_count").toInt(-1)!=o.value("rows").toArray().size()) { fail(); return; }
+                for(const auto &row:o.value("rows").toArray()) {
+                    auto r=row.toObject();
+                    if(r.value("launch_allowed")!=QJsonValue(false) || !r.value("desktop_id").isString() || !r.value("name").isString() || !r.value("categories").isArray()) { fail(); return; }
+                    if(r.value("ownership_record_matched")==QJsonValue(true)) {
+                        bool found=false;
+                        for(const auto &p:inventory) if(p.toMap().value("id").toString()==r.value("package_id").toString() && p.toMap().value("source").toString()=="dpkg") { found=true; break; }
+                        if(!found) { fail(); return; }
+                    }
+                }
+                launcherEvidence=o.toVariantMap();
             } else if(expected=="package_dependency_evidence") {
                 if(o.value("target").toObject().value("id").toString()!=target || o.value("execution_allowed")!=QJsonValue(false) || o.value("solver_verified")!=QJsonValue(false) || o.value("architecture_and_version_resolution")!=QJsonValue(false) || o.value("orphan_detection_supported")!=QJsonValue(false) || !o.value("direct").isArray() || !o.value("reverse").isArray() || o.value("direct_count").toInt(-1)!=o.value("direct").toArray().size() || o.value("reverse_count").toInt(-1)!=o.value("reverse").toArray().size()) { fail(); return; }
                 for(const auto &key:QStringList{"direct","reverse"}) for(const auto &row:o.value(key).toArray()) {
@@ -93,9 +106,15 @@ public:
     QVariantMap preview() const { return result; }
     QVariantMap evidence() const { return fileEvidence; }
     QVariantMap dependencies() const { return dependencyEvidence; }
+    QVariantMap launchers() const { return launcherEvidence; }
+    Q_INVOKABLE void inspectLaunchers() {
+        if(active) return;
+        launcherEvidence.clear();
+        launch("system_launcher_evidence", {"apps","launchers","--format","json"});
+    }
     Q_INVOKABLE void refresh() {
         if(active) return;
-        inventory.clear(); observations.clear(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear(); target.clear();
+        inventory.clear(); observations.clear(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear(); launcherEvidence.clear(); target.clear();
         launch("application_catalog", {"apps","catalog","--format","json"});
     }
     Q_INVOKABLE void clearPreview() {
@@ -155,7 +174,8 @@ private:
     }
     void fail() {
         timer.stop(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear();
-        if(expected=="application_catalog") { inventory.clear(); observations.clear(); }
+        if(expected=="application_catalog") { inventory.clear(); observations.clear(); launcherEvidence.clear(); }
+        if(expected=="system_launcher_evidence") launcherEvidence.clear();
         active=false; message="Read-only operation unavailable or refused. Refresh and review again.";
         emit changed();
     }
@@ -178,7 +198,7 @@ private:
     QTimer timer;
     QByteArray buffer;
     QVariantList inventory,observations;
-    QVariantMap result,fileEvidence,dependencyEvidence;
+    QVariantMap result,fileEvidence,dependencyEvidence,launcherEvidence;
     QString expected,target,message;
     bool active=false,failed=false;
 };
@@ -257,8 +277,11 @@ int main(int argc,char **argv) {
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool()
                    || r.value("target").toMap().value("id").toString()!=selected
                    || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
+                if(phase==3) { phase=4; backend.inspectLaunchers(); return; }
+                const auto apps=backend.launchers();
+                if(apps.isEmpty() || apps.value("execution_allowed").toBool() || apps.value("row_count").toInt()!=root->property("launcherCount").toInt() || apps.value("matched_count").toInt()<1) { app.exit(1); return; }
                 poll.stop();
-                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, manifest and dependency evidence, protected refusal and APT preview");
+                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, manifest, dependency and launcher evidence, protected refusal and APT preview");
                 app.exit(0);
             }
         });

@@ -109,6 +109,23 @@ jobs:
           assert before==open("/var/lib/dpkg/status","rb").read()
           print("Declared dependency evidence passed")
           PYTEST
+      - name: Launcher evidence contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess, pathlib
+          exe="target/debug/gc-uninstaller"
+          p=pathlib.Path("/usr/share/applications")
+          if p.is_dir() and subprocess.run(["dpkg-query","-S","/usr/share/applications/*.desktop"],capture_output=True).returncode==0:
+              before=open("/var/lib/dpkg/status","rb").read()
+              r=json.loads(subprocess.check_output([exe,"apps","launchers","--format","json"]))
+              assert r["kind"]=="system_launcher_evidence" and r["row_count"]==len(r["rows"])
+              assert not r["launch_allowed"] and not r["execution_allowed"] and not r["user_directories_scanned"]
+              assert all(not x["launch_allowed"] for x in r["rows"])
+              assert before==open("/var/lib/dpkg/status","rb").read()
+              print("Launcher evidence contract passed")
+          else:
+              print("No owned system desktop entries on runner; parser fixtures exercised")
+          PYTEST
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -122,7 +139,7 @@ jobs:
       - name: Runner-only Qt dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libopengl-dev libegl-dev libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends libgl-dev libopengl-dev libegl-dev libxkbcommon-dev xterm
       - name: Exact Qt SDK
         run: |
           python3 -m venv "$RUNNER_TEMP/aqt-venv"

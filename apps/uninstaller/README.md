@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.6. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.7. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -14,6 +14,7 @@ cargo test --locked --offline
 target/debug/gc-uninstaller --version
 target/debug/gc-uninstaller apps list --format json
 target/debug/gc-uninstaller apps catalog --format json
+target/debug/gc-uninstaller apps launchers --format json
 target/debug/gc-uninstaller dependencies <installed-name:architecture> --format json
 target/debug/gc-uninstaller scan <installed-name:architecture> --format json
 target/debug/gc-uninstaller apps inspect <installed-name:architecture> --format json
@@ -30,6 +31,10 @@ Opt-in scan of an installed dpkg identity uses fixed read-only dpkg-query manife
 ## Dependency intelligence: declared relationships
 
 Read-only dpkg status snapshot with exact installed identity; records Depends, Pre-Depends, Recommends, Suggests and Provides, preserving alternatives and version expressions. Name/provider index identifies installed candidate identities and reverse reference groups. Candidate names are not resolved satisfiers: version and architecture constraints, Multi-Arch semantics, conflicts, automatic/manual marks, transitive graph and orphan analysis remain unimplemented. Counts are relationship groups, not unique dependent packages. Raw snapshot checked before/after; not lock-bound. Desktop direct/reverse inspector is metadata only. APT simulation remains separate and does not authorize execution.
+
+## Application intelligence: system launcher evidence
+
+Opt-in system desktop-entry metadata from regular root-owned, non-writable files in /usr/share/applications only; bounded reads, no symlinks, main-section Name, Categories, theme icon name, visibility/restriction flags, exact dpkg ownership-record matching. No Exec interpretation, launching, icon file decoding, user directory scan, desktop visibility resolution or guaranteed exclusive file ownership. Hidden/restricted rows excluded by default from the native Applications dialog; selecting a matched row inspects its package. Unmatched records remain inspection-only. User, Flatpak/Snap exports and other OS launchers are not covered.
 
 ## Native desktop candidate
 
