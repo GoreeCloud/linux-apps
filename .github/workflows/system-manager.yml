@@ -297,6 +297,8 @@ jobs:
               assert s["partial"] and s["eligible_files"]<=256 and s["hashed_files"]<=256
           print("Duplicate inventory accounting, privacy and bounds passed")
           PY
+      - name: Verify private preview staging integrity and rejection cases
+        run: python3 packaging/test-stage-local-preview.py
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
