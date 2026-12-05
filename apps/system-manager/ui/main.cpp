@@ -207,10 +207,28 @@ int main(int argc,char **argv) {
             captures.setAutoRemove(false);
             qInfo().noquote()<<"Private aggregate screenshot directory:"<<captures.path();
         }
+        // Queue the latest selection while an ordinary observation is in flight.
+        // It must complete even when automatic sampling is paused.
+        if(!bridge.busy()) bridge.refresh("Overview");
+        if(!bridge.busy() ||
+           !QMetaObject::invokeMethod(root,"navigate",Q_ARG(QVariant,QVariant("CPU"))) ||
+           !QMetaObject::invokeMethod(root,"navigate",Q_ARG(QVariant,QVariant("Overview"))) ||
+           root->property("queuedPage").toString()!="Overview" ||
+           root->property("destination").toString()!="Overview") {
+            qWarning("Desktop qualification failed: queued navigation"); return 1;
+        }
+        auto selectorOk=[&](const QString &name,const QString &label){
+            auto *box=root->findChild<QObject *>(name);
+            if(!box) return false;
+            auto *content=box->property("contentItem").value<QObject *>();
+            return content && box->property("width").toDouble()>=112 &&
+                content->property("width").toDouble()>=60 &&
+                content->property("text").toString()==label;
+        };
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
-            if(bridge.busy()) return;
+            if(bridge.busy() || !root->property("queuedPage").toString().isEmpty()) return;
             if(!bridge.error().isEmpty() || bridge.page()!=pages.at(step) ||
                root->property("destination").toString()!=pages.at(step) || bridge.data().isEmpty()) {
                 qWarning("Desktop qualification failed: sample or navigation");
@@ -221,6 +239,9 @@ int main(int argc,char **argv) {
                 qWarning("Desktop qualification failed: navigation geometry/glyph"); app.exit(1); return;
             }
             if(pages.at(step)=="Processes") {
+                if(!selectorOk("processSortSelector","Memory")){
+                    qWarning("Desktop qualification failed: process selector label/width"); app.exit(1);return;
+                }
                 const int total=root->property("visibleProcessCount").toInt();
                 root->setProperty("processQuery","zz_no_matching_process_7cb4e3");
                 const int empty=root->property("visibleProcessCount").toInt();
@@ -330,6 +351,19 @@ int main(int argc,char **argv) {
                     qWarning("Desktop qualification failed: duplicate fixture"); app.exit(1); return;
                 }
             }
+            if(pages.at(step)=="Services" || pages.at(step)=="Startup"){
+                if(!selectorOk("serviceScopeSelector","All scopes")){
+                    qWarning("Desktop qualification failed: scope selector label/width"); app.exit(1);return;
+                }
+                root->setProperty("serviceScope","user");
+                if(!selectorOk("serviceScopeSelector","User")){
+                    qWarning("Desktop qualification failed: scope selector binding"); app.exit(1);return;
+                }
+                root->setProperty("serviceScope","all");
+            }
+            if(pages.at(step)=="Desktop Startup" && !selectorOk("autostartStateSelector","All states")){
+                qWarning("Desktop qualification failed: autostart selector label/width"); app.exit(1);return;
+            }
             if(capturePreview && (pages.at(step)=="Overview" || pages.at(step)=="CPU" || pages.at(step)=="Memory" || pages.at(step)=="Analysis")){
                 auto *w=qobject_cast<QQuickWindow *>(root);
                 const auto shot=w ? w->grabWindow() : QImage{};
@@ -338,7 +372,7 @@ int main(int argc,char **argv) {
                 }
             }
             if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
+                poll.stop(); qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
             }
             root->setProperty("darkMode",step%2==0 || (capturePreview && pages.at(step)=="CPU"));
             root->setProperty("width",step%3==0 ? 720 : step%3==1 ? 1050 : 1150);
@@ -355,6 +389,11 @@ int main(int argc,char **argv) {
                     if(!f.open(QIODevice::WriteOnly) || f.write(QString::fromLatin1(name)=="different"?"abd":"abc",3)!=3){app.exit(1);return;}
                 }
                 bridge.findDuplicates(QUrl::fromLocalFile(fixture.filePath("duplicate-fixture")));
+                if(!bridge.busy() ||
+                   !QMetaObject::invokeMethod(root,"navigate",Q_ARG(QVariant,QVariant("Overview"))) ||
+                   root->property("destination").toString()!="Duplicates"){
+                    qWarning("Desktop qualification failed: explicit scan navigation protection"); app.exit(1);return;
+                }
             }
             if(pages.at(step)=="Desktop Startup") {
                 if(!dir.mkpath("xdg-user/autostart") || !dir.mkpath("xdg-system/autostart")) {app.exit(1);return;}
