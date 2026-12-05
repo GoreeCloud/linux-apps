@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(GoreeCloudSystemManager LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Qt6 6.12.0 EXACT REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
+qt_standard_project_setup(REQUIRES 6.12)
+set(GC_SYSTEM_CLI "" CACHE FILEPATH "Exact reviewed native Rust gc-system executable")
+if(NOT IS_ABSOLUTE "${GC_SYSTEM_CLI}" OR NOT EXISTS "${GC_SYSTEM_CLI}")
+  message(FATAL_ERROR "Build the Rust CLI first and specify GC_SYSTEM_CLI")
+endif()
+qt_add_executable(goreecloud-system-manager main.cpp)
+qt_add_resources(goreecloud-system-manager "system_manager_ui"
+  PREFIX "/" FILES Main.qml)
+target_link_libraries(goreecloud-system-manager PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+add_custom_command(TARGET goreecloud-system-manager POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${GC_SYSTEM_CLI}" "$<TARGET_FILE_DIR:goreecloud-system-manager>/gc-system")

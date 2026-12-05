@@ -1,3 +1,3 @@
 # Features
 
-System Manager foundation candidate: read-only procfs CPU delta, memory/swap and uptime, human and versioned numeric JSON CLI. Native desktop UI, process controls, storage analysis, cleaning, diagnostics, API/MCP and ecosystem integration remain planned. See [component](../apps/system-manager/README.md) for exact limitations. No release claim.
+System Manager development candidate: read-only aggregate and per-logical-CPU counters, memory/swap/uptime and composition/PSI, same-UID process sampling and block capacity inventory; versioned CLI JSON. A native Qt Quick desktop candidate uses a bounded fixed-command bridge and views for overview, CPU, processes, memory and storage. See [component](../apps/system-manager/README.md) for limitations. No Stable release, native desktop acceptance, process control, cleaning, filesystem mutation, API/MCP or MIPS qualification.

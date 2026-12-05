@@ -1,4 +1,5 @@
 //! Read-only Linux telemetry. No shell, network, writes or privilege escalation.
+pub mod extended;
 use std::fs::File;
 use std::io::{self, Read};
 use std::time::Duration;
