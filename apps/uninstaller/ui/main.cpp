@@ -27,6 +27,7 @@ class Backend final : public QObject {
     Q_PROPERTY(QVariantList sources READ sources NOTIFY changed)
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
     Q_PROPERTY(QVariantMap evidence READ evidence NOTIFY changed)
+    Q_PROPERTY(QVariantMap dependencies READ dependencies NOTIFY changed)
 public:
     Backend() {
         timer.setSingleShot(true);
@@ -51,6 +52,13 @@ public:
                 if(!o.value("rows").isArray() || !o.value("sources").isArray() || o.value("complete_for_all_sources")!=QJsonValue(false) || o.value("execution_allowed")!=QJsonValue(false)) { fail(); return; }
                 observations=o.value("sources").toArray().toVariantList();
                 inventory=o.value("rows").toArray().toVariantList();
+            } else if(expected=="package_dependency_evidence") {
+                if(o.value("target").toObject().value("id").toString()!=target || o.value("execution_allowed")!=QJsonValue(false) || o.value("solver_verified")!=QJsonValue(false) || o.value("architecture_and_version_resolution")!=QJsonValue(false) || o.value("orphan_detection_supported")!=QJsonValue(false) || !o.value("direct").isArray() || !o.value("reverse").isArray() || o.value("direct_count").toInt(-1)!=o.value("direct").toArray().size() || o.value("reverse_count").toInt(-1)!=o.value("reverse").toArray().size()) { fail(); return; }
+                for(const auto &key:QStringList{"direct","reverse"}) for(const auto &row:o.value(key).toArray()) {
+                    auto r=row.toObject();
+                    if(r.value("satisfaction_verified")!=QJsonValue(false) || !r.value("owner").isString() || !r.value("expression").isString() || !r.value("alternatives").isArray()) { fail(); return; }
+                }
+                dependencyEvidence=o.toVariantMap();
             } else if(expected=="package_file_evidence") {
                 if(o.value("target").toObject().value("id").toString()!=target || o.value("execution_allowed")!=QJsonValue(false) || o.value("residual_scan_performed")!=QJsonValue(false) || o.value("personal_data_scanned")!=QJsonValue(false) || !o.value("rows").isArray() || !o.value("categories").isObject() || o.value("path_count").toInt(-1)!=o.value("rows").toArray().size()) { fail(); return; }
                 for(const auto &row:o.value("rows").toArray()) {
@@ -84,14 +92,28 @@ public:
     QVariantList sources() const { return observations; }
     QVariantMap preview() const { return result; }
     QVariantMap evidence() const { return fileEvidence; }
+    QVariantMap dependencies() const { return dependencyEvidence; }
     Q_INVOKABLE void refresh() {
         if(active) return;
-        inventory.clear(); observations.clear(); result.clear(); fileEvidence.clear(); target.clear();
+        inventory.clear(); observations.clear(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear(); target.clear();
         launch("application_catalog", {"apps","catalog","--format","json"});
     }
     Q_INVOKABLE void clearPreview() {
         if(active) return;
-        result.clear(); fileEvidence.clear(); message.clear(); emit changed();
+        result.clear(); fileEvidence.clear(); dependencyEvidence.clear(); message.clear(); emit changed();
+    }
+    Q_INVOKABLE void inspectDependencies(const QString &id) {
+        if(active) return;
+        dependencyEvidence.clear();
+        static const QRegularExpression identity(QStringLiteral("\\A[a-z0-9][a-z0-9+.-]{1,254}:[a-z0-9][a-z0-9-]{0,63}\\z"));
+        bool allowed=false;
+        if(identity.match(id).hasMatch()) for(const auto &row:inventory) {
+            auto p=row.toMap();
+            if(p.value("id").toString()==id && p.value("source").toString()=="dpkg") { allowed=true; break; }
+        }
+        if(!allowed) { message="Dependency inspection is available only for known dpkg packages."; emit changed(); return; }
+        target=id;
+        launch("package_dependency_evidence", {"dependencies",id,"--format","json"});
     }
     Q_INVOKABLE void scan(const QString &id) {
         if(active) return;
@@ -132,7 +154,7 @@ private:
         else buffer+=bytes;
     }
     void fail() {
-        timer.stop(); result.clear(); fileEvidence.clear();
+        timer.stop(); result.clear(); fileEvidence.clear(); dependencyEvidence.clear();
         if(expected=="application_catalog") { inventory.clear(); observations.clear(); }
         active=false; message="Read-only operation unavailable or refused. Refresh and review again.";
         emit changed();
@@ -148,7 +170,7 @@ private:
         child.setProcessEnvironment(env);
         child.setProgram(executable); child.setArguments(args);
         child.setWorkingDirectory(QCoreApplication::applicationDirPath());
-        timer.start(kind=="application_catalog"?24000:28000);
+        timer.start(kind=="application_catalog"?30000:28000);
         child.start(QIODevice::ReadOnly);
     }
     static constexpr qsizetype limit=8*1024*1024;
@@ -156,7 +178,7 @@ private:
     QTimer timer;
     QByteArray buffer;
     QVariantList inventory,observations;
-    QVariantMap result,fileEvidence;
+    QVariantMap result,fileEvidence,dependencyEvidence;
     QString expected,target,message;
     bool active=false,failed=false;
 };
@@ -224,14 +246,19 @@ int main(int argc,char **argv) {
                 const auto r=backend.evidence();
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool() || r.value("personal_data_scanned").toBool() || r.value("target").toMap().value("id").toString()!=selected || r.value("rows").toList().isEmpty()) { app.exit(1); return; }
                 if(root->property("fileEvidenceCount").toInt()!=r.value("rows").toList().size()) { app.exit(1); return; }
-                phase=2; backend.simulate(selected);
+                phase=2; backend.inspectDependencies(selected);
+            } else if(phase==2) {
+                const auto r=backend.dependencies();
+                if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool() || r.value("solver_verified").toBool() || r.value("target").toMap().value("id").toString()!=selected || r.value("direct").toList().isEmpty()) { app.exit(1); return; }
+                if(root->property("directDependencyCount").toInt()!=r.value("direct").toList().size() || root->property("reverseDependencyCount").toInt()!=r.value("reverse").toList().size()) { app.exit(1); return; }
+                phase=3; backend.simulate(selected);
             } else {
                 const auto r=backend.preview();
                 if(!backend.error().isEmpty() || r.isEmpty() || r.value("execution_allowed").toBool()
                    || r.value("target").toMap().value("id").toString()!=selected
                    || r.value("affected").toList().isEmpty()) { app.exit(1); return; }
                 poll.stop();
-                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, manifest evidence, protected refusal and APT preview");
+                qInfo("Desktop self-test passed: catalog, search, source filters, compact dark layout, manifest and dependency evidence, protected refusal and APT preview");
                 app.exit(0);
             }
         });

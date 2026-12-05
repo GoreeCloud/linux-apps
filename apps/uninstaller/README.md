@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.5. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.6. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -14,6 +14,7 @@ cargo test --locked --offline
 target/debug/gc-uninstaller --version
 target/debug/gc-uninstaller apps list --format json
 target/debug/gc-uninstaller apps catalog --format json
+target/debug/gc-uninstaller dependencies <installed-name:architecture> --format json
 target/debug/gc-uninstaller scan <installed-name:architecture> --format json
 target/debug/gc-uninstaller apps inspect <installed-name:architecture> --format json
 target/debug/gc-uninstaller remove <installed-name:architecture> --dry-run
@@ -25,6 +26,10 @@ Use actual installed identity from local list, not placeholder text. Keep privat
 ## DeepScan: recorded package evidence
 
 Opt-in scan of an installed dpkg identity uses fixed read-only dpkg-query manifest and conffile queries. Classifies recorded configuration, desktop entries, icons, executable locations, MIME and service integration; merges duplicate evidence between sources, not within a malformed source. Reports obsolete configuration records and explicit uncertainty. Paths are not opened, stat-ed, traversed or deleted. Recorded paths may be directories, shared or absent; classification is not proof of file type, existence or exclusive ownership. No personal data discovery, residual discovery or reclaimable-space estimate yet. The desktop exposes the evidence with category counts and bounded list. Other managers are not supported for DeepScan yet.
+
+## Dependency intelligence: declared relationships
+
+Read-only dpkg status snapshot with exact installed identity; records Depends, Pre-Depends, Recommends, Suggests and Provides, preserving alternatives and version expressions. Name/provider index identifies installed candidate identities and reverse reference groups. Candidate names are not resolved satisfiers: version and architecture constraints, Multi-Arch semantics, conflicts, automatic/manual marks, transitive graph and orphan analysis remain unimplemented. Counts are relationship groups, not unique dependent packages. Raw snapshot checked before/after; not lock-bound. Desktop direct/reverse inspector is metadata only. APT simulation remains separate and does not authorize execution.
 
 ## Native desktop candidate
 

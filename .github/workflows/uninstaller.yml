@@ -64,7 +64,7 @@ jobs:
           c = json.loads(subprocess.check_output([exe, "apps", "catalog", "--format", "json"]))
           assert c["kind"] == "application_catalog" and c["execution_allowed"] is False
           assert c["complete_for_all_sources"] is False
-          assert len(c["sources"]) == 4 and len({r["id"] for r in c["rows"]}) == len(c["rows"])
+          assert len(c["sources"]) == 6 and len({r["id"] for r in c["rows"]}) == len(c["rows"])
           for s in c["sources"]:
               assert s["state"] in ("observed", "unavailable", "not_installed")
               assert s["count"] == sum(r["source"] == s["source"] and r["scope"] == s["scope"] for r in c["rows"]) if s["state"] == "observed" else s["count"] is None
@@ -90,6 +90,24 @@ jobs:
           assert subprocess.run([exe,"scan","../../etc","--format","json"],capture_output=True).returncode==2
           assert before==open("/var/lib/dpkg/status","rb").read()
           print("DeepScan manifest evidence passed")
+          PYTEST
+      - name: Declared dependency evidence
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          inv=json.loads(subprocess.check_output([exe,"apps","list","--format","json"]))
+          for name in ("apt","libc6"):
+              p=next(r for r in inv["rows"] if r["name"]==name)
+              r=json.loads(subprocess.check_output([exe,"dependencies",p["id"],"--format","json"]))
+              assert r["target"]["id"]==p["id"] and r["kind"]=="package_dependency_evidence"
+              assert r["direct_count"]==len(r["direct"])>0 and r["reverse_count"]==len(r["reverse"])
+              assert not r["execution_allowed"] and not r["solver_verified"] and not r["lock_bound"] and not r["architecture_and_version_resolution"] and not r["orphan_detection_supported"]
+              assert all(not x["satisfaction_verified"] and x["alternatives"] for x in r["direct"]+r["reverse"])
+          assert subprocess.run([exe,"dependencies","../../etc","--format","json"],capture_output=True).returncode==2
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("Declared dependency evidence passed")
           PYTEST
   qtquick-linux:
     runs-on: ubuntu-24.04

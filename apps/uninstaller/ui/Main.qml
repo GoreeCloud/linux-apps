@@ -29,6 +29,10 @@ ApplicationWindow {
     readonly property var plan: backend.preview.target && backend.preview.target.id === selectedId ? backend.preview : ({})
     readonly property var fileEvidence: backend.evidence.target && backend.evidence.target.id === selectedId ? backend.evidence : ({})
     readonly property int fileEvidenceCount: (fileEvidence.rows || []).length
+    readonly property var dependencyEvidence: backend.dependencies.target && backend.dependencies.target.id === selectedId ? backend.dependencies : ({})
+    readonly property int directDependencyCount: (dependencyEvidence.direct || []).length
+    readonly property int reverseDependencyCount: (dependencyEvidence.reverse || []).length
+    property bool reverseRelations: false
     readonly property var filtered: {
         const q=query.trim().toLowerCase()
         let result=backend.rows.filter(r => (!q || (r.id+" "+r.version+" "+r.source+" "+r.scope).toLowerCase().includes(q))
@@ -278,6 +282,41 @@ ApplicationWindow {
                                 text: modelData.path+"\n"+modelData.category.replace(/_/g," ")
                                 textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink
                                 Accessible.name: modelData.path+", "+modelData.category
+                            }
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                        Label { text: "Dependency intelligence"; color: window.ink; font.weight: Font.DemiBold }
+                        Button {
+                            text: "Inspect relationships"
+                            Layout.fillWidth: true
+                            enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
+                            onClicked: backend.inspectDependencies(window.selectedId)
+                            Accessible.name: "Inspect declared package relationships"
+                        }
+                        Label {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted
+                            text: window.dependencyEvidence.kind ? window.directDependencyCount+" direct groups · "+window.reverseDependencyCount+" reverse references" : "No relationship inspection for this selection."
+                        }
+                        Label { visible: !!window.dependencyEvidence.kind; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted; text: "Candidate references only. Versions, architecture, alternatives and actual removal impact are not resolved." }
+                        RowLayout {
+                            visible: !!window.dependencyEvidence.kind
+                            Layout.fillWidth: true
+                            Button { text: "Direct"; checkable: true; checked: !window.reverseRelations; onClicked: window.reverseRelations=false; Layout.fillWidth: true }
+                            Button { text: "Reverse"; checkable: true; checked: window.reverseRelations; onClicked: window.reverseRelations=true; Layout.fillWidth: true }
+                        }
+                        ListView {
+                            visible: !!window.dependencyEvidence.kind
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(260,(window.reverseRelations ? window.reverseDependencyCount : window.directDependencyCount)*76)
+                            clip: true
+                            model: window.reverseRelations ? (window.dependencyEvidence.reverse || []) : (window.dependencyEvidence.direct || [])
+                            ScrollBar.vertical: ScrollBar {}
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                width: ListView.view.width; height: 76; spacing: 2
+                                Label { Layout.fillWidth: true; text: (window.reverseRelations ? modelData.owner+" · " : "")+modelData.relation.replace(/_/g," "); textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12 }
+                                Label { Layout.fillWidth: true; text: modelData.expression; textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink }
+                                Label { Layout.fillWidth: true; text: "Candidates: "+modelData.alternatives.map(a=>a.candidate_ids.length?a.candidate_ids.join(", "):"none observed").join(" | "); textFormat: Text.PlainText; elide: Text.ElideRight; color: window.muted; font.pixelSize: 12; Accessible.name: text }
                             }
                         }
                         Label { text: "Personal data and configuration retained. Reclaimable space is unknown. No execution authorization."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted }
