@@ -175,6 +175,26 @@ jobs:
               finally:
                   child.terminate(); child.wait()
           PY
+      - name: Read-only service and startup scope checks
+        run: |
+          python3 - <<'PY'
+          import json,subprocess
+          exe="target/debug/gc-system"
+          for args,kind,keys in [(["services","list"],"service_status",{"scope","unit","load","active","sub"}),(["startup","status"],"startup_units",{"scope","unit","enablement","preset"})]:
+              r=json.loads(subprocess.check_output([exe,*args,"--json"],timeout=5))
+              assert r["kind"]==kind and r["operations_supported"] is False
+              assert len(r["scopes"])==2 and sum(s["count"] for s in r["scopes"])==len(r["rows"])
+              assert {s["scope"] for s in r["scopes"]}=={"user","system"}
+              assert all(set(x)==keys for x in r["rows"])
+              assert len({(x["scope"],x["unit"]) for x in r["rows"]})==len(r["rows"])
+              for s in r["scopes"]:
+                  assert s["count"]==sum(x["scope"]==s["scope"] for x in r["rows"])
+                  if not s["available"]: assert s["count"]==0 and r["partial"]
+              assert subprocess.run([exe,*args],capture_output=True).returncode==2
+          for args in [["services","stop","fixture.service"],["startup","disable","fixture.service"],["services","list","--user"]]:
+              assert subprocess.run([exe,*args,"--json"],capture_output=True).returncode==2
+          print("Service scope and mutation-rejection checks passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -211,7 +231,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native twelve-view interaction and hierarchy qualification
+      - name: Native fourteen-view interaction and service qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software

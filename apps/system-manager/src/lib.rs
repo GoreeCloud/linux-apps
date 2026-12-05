@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod extended;
 pub mod hardware;
 pub mod scan;
+pub mod services;
 use std::fs::File;
 use std::io::{self, Read};
 use std::time::Duration;

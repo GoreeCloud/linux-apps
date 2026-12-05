@@ -24,6 +24,9 @@ ApplicationWindow {
     readonly property color selectedInk: darkMode ? "#D7FAFF" : "#064D58"
     property string destination: "Overview"
     property bool paused: false
+    property string serviceQuery: ""
+    property string serviceScope: "all"
+    property bool failedOnly: false
     property bool groupTreeByName: false
     property string inspectPid: ""
     property string processQuery: ""
@@ -107,7 +110,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Diagnostics"]
+                    model: ["Overview", "Processes", "Hierarchy", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Services", "Startup", "Diagnostics"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -156,7 +159,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
             }
         }
     }
@@ -639,6 +642,86 @@ ApplicationWindow {
                 }
             }
             Label { visible: window.sample.kind==="process_tree" && window.sample.partial; text: "Partial snapshot: some rows or relationships may be missing."; color: window.soft; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        }
+    }
+    Component {
+        id: servicePage
+        ColumnLayout {
+            id: serviceView
+            spacing: 8
+            readonly property bool startup: window.destination==="Startup"
+            readonly property bool currentSample: window.sample.kind===(startup ? "startup_units" : "service_status")
+            readonly property var rows: currentSample ? (window.sample.rows || []).filter(r=>
+                (window.serviceScope==="all" || r.scope===window.serviceScope) &&
+                (!window.failedOnly || startup || r.active==="failed") &&
+                String(r.unit || "").toLowerCase().indexOf(window.serviceQuery.toLowerCase())>=0) : []
+            Label { text: serviceView.startup ? "Service startup inventory" : "Service states"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: serviceView.startup ? "Installed service-unit enablement, not actual boot execution or desktop autostart. Read-only." : "Loaded service units in the local user and system managers. Inactive does not mean unhealthy. Read-only."
+            }
+            TextField {
+                Layout.fillWidth: true
+                placeholderText: "Filter unit names"
+                Accessible.name: "Filter service unit names"
+                text: window.serviceQuery
+                onTextEdited: window.serviceQuery=text
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                ComboBox {
+                    model: ["All scopes","User","System"]
+                    currentIndex: ["all","user","system"].indexOf(window.serviceScope)
+                    Accessible.name: "Service scope"
+                    onActivated: window.serviceScope=["all","user","system"][currentIndex]
+                }
+                CheckBox {
+                    visible: !serviceView.startup
+                    text: "Failed only"
+                    checked: window.failedOnly
+                    onToggled: window.failedOnly=checked
+                }
+                Item { Layout.fillWidth: true }
+            }
+            Repeater {
+                model: serviceView.currentSample ? window.sample.scopes || [] : []
+                Label {
+                    required property var modelData
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                    text: (modelData.scope==="user" ? "User" : "System")+": "+(modelData.available ? modelData.count+" entries"+(modelData.partial ? " (partial)" : "") : "Unavailable")
+                }
+            }
+            Label {
+                text: serviceView.rows.length+" matching entries"
+                color: window.ink; font.weight: Font.DemiBold
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: "Service unit"; color: window.soft }
+                Label { Layout.preferredWidth: 74; text: "Scope"; color: window.soft }
+                Label { Layout.preferredWidth: 122; text: serviceView.startup ? "Enablement" : "State"; color: window.soft }
+            }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                model: serviceView.rows
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width; height: 52; color: "transparent"
+                    RowLayout {
+                        anchors.fill: parent; anchors.rightMargin: 8
+                        Label { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.unit || ""; color: window.ink; textFormat: Text.PlainText }
+                        Label { Layout.preferredWidth: 74; text: modelData.scope || ""; color: window.soft; textFormat: Text.PlainText }
+                        ColumnLayout {
+                            Layout.preferredWidth: 122; spacing: 2
+                            Label { Layout.fillWidth: true; elide: Text.ElideRight; color: window.ink; text: serviceView.startup ? modelData.enablement || "" : modelData.active || ""; textFormat: Text.PlainText }
+                            Label { Layout.fillWidth: true; elide: Text.ElideRight; color: window.soft; font.pixelSize: 11; text: serviceView.startup ? "Preset: "+(modelData.preset || "—") : (modelData.load || "")+" · "+(modelData.sub || ""); textFormat: Text.PlainText }
+                        }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
+                }
+            }
+            Label { visible: serviceView.currentSample && serviceView.rows.length===0 && !telemetry.busy; text: "No matching entries"; color: window.soft }
         }
     }
     Component {
