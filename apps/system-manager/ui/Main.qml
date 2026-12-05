@@ -122,7 +122,7 @@ ApplicationWindow {
     }
     property string queuedPage: ""
     property double lastCpuSample: 0
-    readonly property bool protectedObservation: telemetry.busy && ["Analysis","Duplicates","Cleaner","Inspector","Desktop Startup"].includes(telemetry.page)
+    readonly property bool protectedObservation: telemetry.busy && ["Analysis","Duplicates","Cleaner","Inspector","Desktop Startup","Packages"].includes(telemetry.page)
     function flushNavigation() {
         if (telemetry.busy || !queuedPage.length) return
         const target=queuedPage
@@ -145,6 +145,7 @@ ApplicationWindow {
     }
     readonly property int visibleProcessCount: destination === "Processes" ? filteredRows.length : 0
     readonly property var sample: telemetry.page === destination ? telemetry.data : ({})
+    readonly property var packageRows: sample.kind==="package_summary" ? sample.sources || [] : []
     color: canvas
     palette.window: canvas
     palette.windowText: ink
@@ -165,7 +166,7 @@ ApplicationWindow {
         if (value < 1073741824) return (value/1048576).toFixed(1)+" MiB"
         return (value/1073741824).toFixed(2)+" GiB"
     }
-    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup" || destination === "Duplicates"
+    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup" || destination === "Duplicates" || destination === "Packages"
     function navigate(name) {
         if (protectedObservation) return
         destination = name
@@ -283,7 +284,7 @@ ApplicationWindow {
         {name:"Storage",icon:"folder",section:"Storage & cleanup"},
         {name:"Analysis",icon:"search"}, {name:"Duplicates",icon:"file"}, {name:"Cleaner",icon:"trash"},
         {name:"Services",icon:"settings",section:"System"},
-        {name:"Startup",icon:"clock"}, {name:"Desktop Startup",icon:"clock"}, {name:"Diagnostics",icon:"alert"}
+        {name:"Startup",icon:"clock"}, {name:"Desktop Startup",icon:"clock"}, {name:"Diagnostics",icon:"alert"}, {name:"Packages",icon:"grid"}
     ]
     readonly property int activeNavIndex: navigation.findIndex(r=>r.name===destination)
     function ensureNavigationVisible() {
@@ -419,7 +420,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "CPU" ? cpuPage : window.destination === "Storage" ? storagePage : window.destination === "Analysis" ? analysisPage : window.destination === "Duplicates" ? duplicatePage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "CPU" ? cpuPage : window.destination === "Storage" ? storagePage : window.destination === "Analysis" ? analysisPage : window.destination === "Duplicates" ? duplicatePage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : window.destination === "Packages" ? packagePage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
             }
         }
     }
@@ -611,6 +612,64 @@ ApplicationWindow {
                     }
                 }
                 Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Memory fields overlap; do not sum them. Available memory includes reclaimable memory."; color: window.soft }
+            }
+        }
+    }
+    Component {
+        id: packagePage
+        ColumnLayout {
+            spacing: 12
+            Label { text: "Package inventory summary"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: "Inspect installed applications on demand. Counts and availability stay local; no package identities, versions, or installation actions."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                ActionButton {
+                    objectName: "packageObserveButton"
+                    primary: true; text: "Inspect packages"; enabled: !telemetry.busy
+                    onClicked: telemetry.observePackages()
+                    Accessible.name: "Inspect local package counts"
+                }
+                Item { Layout.fillWidth: true }
+                Label { text: telemetry.busy && telemetry.page==="Packages" ? "Observing…" : window.packageRows.length ? "Last completed observation" : "Not inspected"; color: window.soft; font.pixelSize: 12 }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                text: "Five non-dpkg scopes only. APT/dpkg is not included. Unavailable is not zero; counts may overlap across managers. No complete inventory claim."
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
+                Label { Layout.fillWidth: true; text: "Source / scope"; color: window.soft }
+                Label { Layout.preferredWidth: 120; text: "Observation"; color: window.soft }
+                Label { Layout.preferredWidth: 72; text: "Count"; horizontalAlignment: Text.AlignRight; color: window.soft }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                model: window.packageRows
+                delegate: ColumnLayout {
+                    required property var modelData
+                    width: ListView.view.width; spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true; Layout.minimumHeight: 48; spacing: 12
+                        Label {
+                            Layout.fillWidth: true; elide: Text.ElideRight; color: window.ink
+                            text: ({"flatpak":"Flatpak","snap":"Snap","rpm":"RPM","pacman":"Pacman"})[modelData.source]+" · "+(modelData.scope==="user" ? "User" : "System")
+                            textFormat: Text.PlainText
+                        }
+                        Label {
+                            Layout.preferredWidth: 120; color: window.soft
+                            text: modelData.state==="observed" ? "Observed" : modelData.state==="not_installed" ? "Not installed" : "Unavailable"
+                        }
+                        Label {
+                            Layout.preferredWidth: 72; horizontalAlignment: Text.AlignRight; color: window.ink
+                            text: modelData.state==="observed" ? String(modelData.count) : "—"
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                }
             }
         }
     }

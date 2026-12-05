@@ -379,12 +379,12 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native sixteen-view interaction and responsive navigation qualification
+      - name: Native seventeen-view interaction and responsive navigation qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
-          timeout 35s "$RUNNER_TEMP/system-ui/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/interaction.log" 2>&1 || { cat "$RUNNER_TEMP/interaction.log"; exit 1; }
+          timeout 65s "$RUNNER_TEMP/system-ui/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/interaction.log" 2>&1 || { cat "$RUNNER_TEMP/interaction.log"; exit 1; }
           cat "$RUNNER_TEMP/interaction.log"
           grep -F 'Official Pulse Frame source and 16/32/48/128 px renders verified' "$RUNNER_TEMP/interaction.log"
           grep -F 'Desktop self-test passed' "$RUNNER_TEMP/interaction.log"
@@ -397,7 +397,7 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/system-ui-alias"
           ln -s "$RUNNER_TEMP/system-ui/goreecloud-system-manager" "$RUNNER_TEMP/system-ui-alias/goreecloud-system-manager"
           ln -s /nonexistent "$RUNNER_TEMP/system-ui-alias/gc-system"
-          timeout 40s "$RUNNER_TEMP/system-ui-alias/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/alias.log" 2>&1 || { cat "$RUNNER_TEMP/alias.log"; exit 1; }
+          timeout 65s "$RUNNER_TEMP/system-ui-alias/goreecloud-system-manager" --self-test >"$RUNNER_TEMP/alias.log" 2>&1 || { cat "$RUNNER_TEMP/alias.log"; exit 1; }
           cat "$RUNNER_TEMP/alias.log"
           grep -F 'Official Pulse Frame source and 16/32/48/128 px renders verified' "$RUNNER_TEMP/alias.log"
           grep -F 'Desktop self-test passed' "$RUNNER_TEMP/alias.log"
