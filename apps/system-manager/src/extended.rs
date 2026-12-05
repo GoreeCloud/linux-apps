@@ -285,6 +285,8 @@ pub fn observe(command: &str) -> Option<String> {
             let mem = bounded_read("/proc/meminfo").ok()?;
             let psi = bounded_read("/proc/pressure/memory").ok();
             let fields = [
+                "MemTotal",
+                "MemAvailable",
                 "MemFree",
                 "Buffers",
                 "Cached",

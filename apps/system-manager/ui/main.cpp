@@ -15,6 +15,7 @@
 #include <QUrl>
 #include <QDebug>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <unistd.h>
 
 class Bridge final : public QObject {
@@ -163,6 +164,13 @@ int main(int argc,char **argv) {
         if(!nested.open(QIODevice::WriteOnly) || nested.write("defg",4)!=4) return 1;
         nested.close();
         QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Duplicates","Cleaner","Hardware","Network","Services","Startup","Desktop Startup","Diagnostics"};
+        const bool capturePreview=app.arguments().contains("--capture-preview");
+        QTemporaryDir captures(QDir::tempPath()+"/gc-system-visual-XXXXXX");
+        if(capturePreview){
+            if(!captures.isValid()) return 1;
+            captures.setAutoRemove(false);
+            qInfo().noquote()<<"Private aggregate screenshot directory:"<<captures.path();
+        }
         int step=0;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&app,[&]{
@@ -171,6 +179,10 @@ int main(int argc,char **argv) {
                root->property("destination").toString()!=pages.at(step) || bridge.data().isEmpty()) {
                 qWarning("Desktop qualification failed: sample or navigation");
                 app.exit(1); return;
+            }
+            QVariant geometryOk;
+            if(!QMetaObject::invokeMethod(root,"navigationGeometryOk",Q_RETURN_ARG(QVariant,geometryOk)) || !geometryOk.toBool()){
+                qWarning("Desktop qualification failed: navigation geometry/glyph"); app.exit(1); return;
             }
             if(pages.at(step)=="Processes") {
                 const int total=root->property("visibleProcessCount").toInt();
@@ -282,11 +294,19 @@ int main(int argc,char **argv) {
                     qWarning("Desktop qualification failed: duplicate fixture"); app.exit(1); return;
                 }
             }
-            if(++step==pages.size()) {
-                poll.stop(); qInfo("Desktop self-test passed: sixteen views, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
+            if(capturePreview && (pages.at(step)=="Overview" || pages.at(step)=="CPU" || pages.at(step)=="Memory" || pages.at(step)=="Analysis")){
+                auto *w=qobject_cast<QQuickWindow *>(root);
+                const auto shot=w ? w->grabWindow() : QImage{};
+                if(shot.isNull() || !shot.save(captures.filePath(pages.at(step)+".png"))){
+                    qWarning("Desktop qualification failed: aggregate screenshot capture"); app.exit(1); return;
+                }
             }
-            root->setProperty("darkMode",step%2==0);
-            root->setProperty("width",step%2==0 ? 720 : 1050);
+            if(++step==pages.size()) {
+                poll.stop(); qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); return;
+            }
+            root->setProperty("darkMode",step%2==0 || (capturePreview && pages.at(step)=="CPU"));
+            root->setProperty("width",step%3==0 ? 720 : step%3==1 ? 1050 : 1150);
+            root->setProperty("height",step%3==0 ? 480 : step%3==1 ? 700 : 740);
             if(!QMetaObject::invokeMethod(root,"navigate",Q_ARG(QVariant,QVariant(pages.at(step))))) {
                 app.exit(1);return;
             }
