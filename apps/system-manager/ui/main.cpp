@@ -30,6 +30,10 @@ class Bridge final : public QObject {
     Q_PROPERTY(QString page READ page NOTIFY changed)
 public:
     explicit Bridge(QObject *parent=nullptr):QObject(parent) {
+        // Resolve the running Linux executable once, independently of argv[0],
+        // the installed command symlink and future current-selector switches.
+        const auto self=QFileInfo("/proc/self/exe").canonicalFilePath();
+        if(!self.isEmpty() && QFileInfo(self).isFile()) binaryDir=QFileInfo(self).absolutePath();
         timeout.setSingleShot(true);
         connect(&timeout,&QTimer::timeout,this,[this]{ failed=true; child.kill(); });
         connect(&child,&QProcess::readyReadStandardOutput,this,[this]{
@@ -125,15 +129,15 @@ private:
     void launch(const QString &requested,const QStringList &args) {
         if(current!=requested) values.clear();
         current=requested;
-        const QString executable=QCoreApplication::applicationDirPath()+"/gc-system";
+        const QString executable=binaryDir+"/gc-system";
         const QFileInfo info(executable);
-        if(!info.isFile() || !info.isExecutable() || info.isSymLink() || ::geteuid()==0){
+        if(binaryDir.isEmpty() || !info.isFile() || !info.isExecutable() || info.isSymLink() || ::geteuid()==0){
             finishError();return;
         }
         buffer.clear(); failed=false; canceled=false; active=true; message.clear();
         emit busyChanged(); emit changed();
         child.setProgram(executable); child.setArguments(args);
-        child.setWorkingDirectory(QCoreApplication::applicationDirPath());
+        child.setWorkingDirectory(binaryDir);
         child.start(QIODevice::ReadOnly); timeout.start(5000);
     }
     static constexpr qsizetype maxOutput=4*1024*1024;
@@ -141,7 +145,7 @@ private:
     QTimer timeout;
     QByteArray buffer;
     bool active=false, failed=false, canceled=false;
-    QString current, expectedKind, message;
+    QString current, expectedKind, message, binaryDir;
     QVariantMap values;
     void finishError(){ values.clear(); message=canceled ? "Scan canceled." : "Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
 };
