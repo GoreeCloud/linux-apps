@@ -56,6 +56,11 @@ jobs:
           assert before == open("/var/lib/dpkg/status", "rb").read()
           print("Native APT read-only simulation and protected-target refusal passed")
           PY
+      - name: Shared package inventory contract
+        run: |
+          python3 -I -B ../../tools/package_catalog_contract.py --self-test
+          set -o pipefail
+          target/debug/gc-uninstaller apps catalog --format json | python3 -I -B ../../tools/package_catalog_contract.py
       - name: Unified catalog contract
         run: |
           python3 - <<'PYTEST'
