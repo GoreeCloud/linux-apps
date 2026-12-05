@@ -1,4 +1,4 @@
-//! Metadata-only scan on Linux x86_64; no file data or paths returned.
+//! Metadata-only scan on Linux x86_64; optional directory labels, no file data or paths.
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -79,6 +79,91 @@ fn bucket(bytes: u64) -> usize {
         _ => 3,
     }
 }
+
+// Optional display-only map. No absolute paths, file names or actionable identifiers.
+const MAP_TOP: usize = 12;
+const MAP_DEPTH: usize = 2;
+#[derive(Default, Debug, Clone, Copy)]
+struct Totals {
+    files: usize,
+    logical: u64,
+    allocated: u64,
+}
+impl Totals {
+    fn diff(self, old: Self) -> Self {
+        Self {
+            files: self.files - old.files,
+            logical: self.logical - old.logical,
+            allocated: self.allocated - old.allocated,
+        }
+    }
+    fn add(&mut self, other: Self) {
+        self.files += other.files;
+        self.logical += other.logical;
+        self.allocated += other.allocated;
+    }
+}
+#[derive(Debug)]
+struct Group {
+    label: String,
+    kind: &'static str,
+    totals: Totals,
+    children: Option<Vec<Group>>,
+}
+fn label(name: &std::ffi::OsStr) -> String {
+    name.to_string_lossy().chars().map(|c|if c.is_control()||matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200e}'|'\u{200f}'|'\u{061c}'){'\u{fffd}'}else{c}).collect()
+}
+fn json_label(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+impl Group {
+    fn json(&self) -> String {
+        let children = self
+            .children
+            .as_ref()
+            .map(|v| group_json(v))
+            .unwrap_or_else(|| "null".into());
+        format!("{{\"label\":{},\"kind\":\"{}\",\"files\":{},\"logical_bytes\":{},\"allocated_bytes\":{},\"children\":{children}}}",json_label(&self.label),self.kind,self.totals.files,self.totals.logical,self.totals.allocated)
+    }
+}
+fn group_json(groups: &[Group]) -> String {
+    format!(
+        "[{}]",
+        groups.iter().map(Group::json).collect::<Vec<_>>().join(",")
+    )
+}
+fn cap_groups(mut dirs: Vec<Group>, direct: Totals) -> Vec<Group> {
+    dirs.sort_by(|a, b| {
+        b.totals
+            .allocated
+            .cmp(&a.totals.allocated)
+            .then(b.totals.logical.cmp(&a.totals.logical))
+            .then(a.label.cmp(&b.label))
+    });
+    let mut other = Totals::default();
+    let omitted = dirs.len().saturating_sub(MAP_TOP);
+    for g in dirs.drain(MAP_TOP.min(dirs.len())..) {
+        other.add(g.totals);
+    }
+    if omitted > 0 {
+        dirs.push(Group {
+            label: format!("{omitted} other folders"),
+            kind: "other",
+            totals: other,
+            children: None,
+        });
+    }
+    if direct.files > 0 {
+        dirs.push(Group {
+            label: "Direct files".into(),
+            kind: "files",
+            totals: direct,
+            children: None,
+        });
+    }
+    dirs
+}
+
 #[derive(Default, Debug)]
 pub struct Summary {
     entries: usize,
@@ -94,8 +179,16 @@ pub struct Summary {
     partial: bool,
     capacity: Option<crate::capacity::Capacity>,
     buckets: [Bucket; 4],
+    map: Option<Vec<Group>>,
 }
 impl Summary {
+    fn totals(&self) -> Totals {
+        Totals {
+            files: self.files,
+            logical: self.logical,
+            allocated: self.allocated,
+        }
+    }
     pub fn json(&self) -> String {
         let mut json = format!("{{\"schema_version\":1,\"kind\":\"directory_scan\",\"entries\":{},\"unique_files\":{},\"directories\":{},\"logical_bytes\":{},\"allocated_bytes\":{},\"duplicate_hardlinks\":{},\"symlinks_skipped\":{},\"special_skipped\":{},\"mount_boundaries_skipped\":{},\"unavailable\":{},\"partial\":{}}}",self.entries,self.files,self.directories,self.logical,self.allocated,self.hardlinks,self.symlinks,self.other,self.boundaries,self.unavailable,self.partial);
         json.pop();
@@ -120,7 +213,12 @@ impl Summary {
             .collect::<Vec<_>>();
         json.push_str(",\"size_buckets\":[");
         json.push_str(&buckets.join(","));
-        json.push_str("]}");
+        json.push(']');
+        if let Some(groups) = &self.map {
+            json.push_str(",\"map_version\":1,\"map_groups\":");
+            json.push_str(&group_json(groups));
+        }
+        json.push('}');
         json
     }
 }
@@ -134,27 +232,32 @@ struct Scanner {
     result: Summary,
 }
 impl Scanner {
-    fn walk(&mut self, dir: &File, depth: usize) {
+    fn walk(&mut self, dir: &File, depth: usize, mapped: bool) -> Vec<Group> {
+        let capture = mapped && depth < MAP_DEPTH;
+        let mut dirs = Vec::new();
+        let mut direct = Totals::default();
         if depth >= MAX_DEPTH || Instant::now() >= self.deadline {
             self.result.partial = true;
-            return;
+            return dirs;
         }
         let iter = match fs::read_dir(fdpath(dir)) {
             Ok(v) => v,
             Err(_) => {
                 self.result.unavailable += 1;
                 self.result.partial = true;
-                return;
+                return dirs;
             }
         };
         for entry in iter {
             if self.result.entries >= self.limit || Instant::now() >= self.deadline {
                 self.result.partial = true;
-                return;
+                break;
             }
             self.result.entries += 1;
-            let node = match entry.and_then(|e| open_node(&fdpath(dir).join(e.file_name()), false))
-            {
+            let node = match entry.and_then(|e| {
+                let name = e.file_name();
+                open_node(&fdpath(dir).join(&name), false).map(|f| (f, name))
+            }) {
                 Ok(v) => v,
                 Err(_) => {
                     self.result.unavailable += 1;
@@ -162,6 +265,7 @@ impl Scanner {
                     continue;
                 }
             };
+            let (node, name) = node;
             let meta = match node.metadata() {
                 Ok(v) => v,
                 Err(_) => {
@@ -190,7 +294,16 @@ impl Scanner {
                     continue;
                 }
                 self.result.directories += 1;
-                self.walk(&node, depth + 1);
+                let before = self.result.totals();
+                let children = self.walk(&node, depth + 1, mapped);
+                if capture {
+                    dirs.push(Group {
+                        label: label(&name),
+                        kind: "folder",
+                        totals: self.result.totals().diff(before),
+                        children: (depth + 1 < MAP_DEPTH).then_some(children),
+                    });
+                }
             } else if meta.is_file() {
                 if !self.seen.insert((meta.dev(), meta.ino())) {
                     self.result.hardlinks += 1;
@@ -198,7 +311,7 @@ impl Scanner {
                 }
                 let Some(logical) = self.result.logical.checked_add(meta.len()) else {
                     self.result.partial = true;
-                    return;
+                    break;
                 };
                 let Some(allocated) = meta
                     .blocks()
@@ -206,7 +319,7 @@ impl Scanner {
                     .and_then(|n| self.result.allocated.checked_add(n))
                 else {
                     self.result.partial = true;
-                    return;
+                    break;
                 };
                 let b = &mut self.result.buckets[bucket(meta.len())];
                 b.logical += meta.len();
@@ -215,9 +328,21 @@ impl Scanner {
                 self.result.logical = logical;
                 self.result.allocated = allocated;
                 self.result.files += 1;
+                if capture {
+                    direct.add(Totals {
+                        files: 1,
+                        logical: meta.len(),
+                        allocated: meta.blocks() * 512,
+                    });
+                }
             } else {
                 self.result.other += 1;
             }
+        }
+        if capture {
+            cap_groups(dirs, direct)
+        } else {
+            Vec::new()
         }
     }
 }
@@ -239,7 +364,7 @@ pub(crate) fn uid() -> io::Result<u32> {
     }
     Ok(first)
 }
-fn scan_limit(path: &Path, limit: usize) -> io::Result<Summary> {
+fn scan_limit(path: &Path, limit: usize, mapped: bool) -> io::Result<Summary> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err(invalid());
     }
@@ -261,11 +386,18 @@ fn scan_limit(path: &Path, limit: usize) -> io::Result<Summary> {
             ..Summary::default()
         },
     };
-    scanner.walk(&root, 0);
+    let groups = scanner.walk(&root, 0, mapped);
+    if mapped {
+        scanner.result.map = Some(groups);
+    }
     Ok(scanner.result)
 }
 pub fn scan(path: &Path) -> io::Result<Summary> {
-    scan_limit(path, MAX_ENTRIES)
+    scan_limit(path, MAX_ENTRIES, false)
+}
+
+pub fn map(path: &Path) -> io::Result<Summary> {
+    scan_limit(path, MAX_ENTRIES, true)
 }
 
 #[cfg(test)]
@@ -320,12 +452,49 @@ mod tests {
         assert_eq!(s.allocated, actual);
     }
     #[test]
+    fn map_reconciles_and_redacts() {
+        let f = fixture();
+        let p = &f.0;
+        fs::create_dir_all(p.join("alpha/sub")).unwrap();
+        fs::write(p.join("alpha/sub/private-file"), b"abc").unwrap();
+        fs::hard_link(p.join("alpha/sub/private-file"), p.join("link")).unwrap();
+        fs::write(p.join("alpha/private-root"), b"defg").unwrap();
+        for i in 0..14 {
+            fs::create_dir(p.join(format!("folder{i}"))).unwrap();
+        }
+        let s = map(p).unwrap();
+        let groups = s.map.as_ref().unwrap();
+        assert!(groups.iter().any(|g| g.kind == "other"));
+        fn check(groups: &[Group], total: Totals) {
+            let mut sum = Totals::default();
+            for g in groups {
+                sum.add(g.totals);
+                if let Some(children) = &g.children {
+                    check(children, g.totals);
+                }
+            }
+            assert_eq!(
+                (sum.files, sum.logical, sum.allocated),
+                (total.files, total.logical, total.allocated)
+            );
+        }
+        check(groups, s.totals());
+        assert!(!s.json().contains("private-file"));
+        assert!(!s.json().contains("private-root"));
+        assert!(!scan(p).unwrap().json().contains("map_groups"));
+        assert!(map(Path::new("/")).is_err());
+        assert_eq!(json_label("a\"\\b"), "\"a\\\"\\\\b\"");
+        let limited = scan_limit(p, 3, true).unwrap();
+        check(limited.map.as_ref().unwrap(), limited.totals());
+        assert!(limited.partial);
+    }
+    #[test]
     fn scan_caps_and_refuses_unsafe_roots() {
         let f = fixture();
         let p = &f.0;
         fs::write(p.join("a"), b"a").unwrap();
         fs::write(p.join("b"), b"b").unwrap();
-        assert!(scan_limit(p, 1).unwrap().partial);
+        assert!(scan_limit(p, 1, false).unwrap().partial);
         assert!(scan(Path::new("/")).is_err());
         assert!(scan(Path::new("relative")).is_err());
         symlink(p, p.join("link")).unwrap();

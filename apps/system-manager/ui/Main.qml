@@ -24,6 +24,38 @@ ApplicationWindow {
     readonly property color selectedInk: darkMode ? "#D7FAFF" : "#064D58"
     property string destination: "Overview"
     property bool paused: false
+    property int mapLevel: -1
+    property int mapSelected: -1
+    property bool mapLogical: false
+    readonly property var mapRoot: sample.kind==="directory_scan" ? sample.map_groups || [] : []
+    readonly property var mapRows: mapLevel>=0 && mapLevel<mapRoot.length ? mapRoot[mapLevel].children || [] : mapRoot
+    readonly property string mapKey: mapLogical ? "logical_bytes" : "allocated_bytes"
+    readonly property var mapRects: {
+        let items=mapRows.map((r,i)=>({index:i,weight:Number(r[mapKey])})).filter(r=>r.weight>0)
+        items.sort((a,b)=>b.weight-a.weight || a.index-b.index)
+        let rects=[]
+        function split(rows,x,y,w,h) {
+            if (!rows.length) return
+            if (rows.length===1) { rects.push({index:rows[0].index,x:x,y:y,w:w,h:h}); return }
+            const total=rows.reduce((s,r)=>s+r.weight,0)
+            let n=1, a=rows[0].weight
+            while(n<rows.length-1 && Math.abs(total/2-(a+rows[n].weight))<Math.abs(total/2-a)) {a+=rows[n].weight;n++}
+            const ratio=a/total
+            if(w>=h) {split(rows.slice(0,n),x,y,w*ratio,h);split(rows.slice(n),x+w*ratio,y,w*(1-ratio),h)}
+            else {split(rows.slice(0,n),x,y,w,h*ratio);split(rows.slice(n),x,y+h*ratio,w,h*(1-ratio))}
+        }
+        split(items,0,0,1,1)
+        return rects
+    }
+    function chooseMapGroup(index) {
+        if(index<0 || index>=mapRows.length) return
+        const group=mapRows[index]
+        if(mapLevel<0 && group.kind==="folder" && group.children!==null && group.children!==undefined && group.children.length>0) {
+            mapLevel=index
+            mapSelected=-1
+        } else mapSelected=index
+    }
+    function mapBack() {mapLevel=-1;mapSelected=-1}
     property string serviceQuery: ""
     property string serviceScope: "all"
     property bool failedOnly: false
@@ -90,7 +122,11 @@ ApplicationWindow {
     FolderDialog {
         id: folderPicker
         title: "Choose an owned folder to analyze"
-        onAccepted: telemetry.scanFolder(selectedFolder)
+        property bool mapMode: false
+        onAccepted: {
+            window.mapBack()
+            telemetry.scanFolder(selectedFolder,mapMode)
+        }
     }
 
     RowLayout {
@@ -142,16 +178,16 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     Label { text: window.destination; font.pixelSize: 30; font.weight: Font.DemiBold; color: window.ink }
-                    Label { text: "Live, local-only observations"; color: window.soft }
+                    Label { text: window.manualPage ? "On-demand, local-only observations" : "Live, local-only observations"; color: window.soft }
                 }
                 Label { text: telemetry.busy ? "Sampling…" : window.paused ? "Paused" : "Read-only"; color: window.soft }
                 Button {
-                    visible: window.destination !== "Analysis"
+                    visible: !window.manualPage
                     text: window.paused ? "Resume" : "Pause"
                     onClicked: window.paused = !window.paused
                     Accessible.name: window.paused ? "Resume automatic refresh" : "Pause automatic refresh"
                 }
-                Button { visible: window.destination !== "Analysis"; text: "Refresh"; enabled: !telemetry.busy; onClicked: telemetry.refresh(window.destination); Accessible.name: "Refresh observations" }
+                Button { visible: !window.manualPage; text: "Refresh"; enabled: !telemetry.busy; onClicked: telemetry.refresh(window.destination); Accessible.name: "Refresh observations" }
             }
             Label { visible: telemetry.error.length > 0; text: telemetry.error; color: window.ink; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Label { visible: window.sample.partial === true; text: "Partial result — enumeration limit or unavailable entries"; color: window.soft; Layout.fillWidth: true }
@@ -260,11 +296,12 @@ ApplicationWindow {
                 spacing: 16
                 Label { text: "Folder analysis"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
                 Label {
-                    text: "Choose an owned folder. Only metadata is read; no file names, contents or deletion plans are returned."
+                    text: "Choose an owned folder. A regular scan omits names; a folder map includes local directory labels only. No file contents or deletion plans."
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
                 }
                 RowLayout {
-                    Button { text: "Choose folder"; enabled: !telemetry.busy; onClicked: folderPicker.open(); Accessible.name: "Choose folder to analyze" }
+                    Button { text: "Choose folder"; enabled: !telemetry.busy; onClicked: { folderPicker.mapMode=false; folderPicker.open() } Accessible.name: "Choose folder to analyze" }
+                    Button { text: "Map folder"; enabled: !telemetry.busy; onClicked: { folderPicker.mapMode=true; folderPicker.open() } Accessible.name: "Choose folder to map with directory labels" }
                     Button { text: "Cancel scan"; enabled: telemetry.busy && telemetry.page === "Analysis"; onClicked: telemetry.cancelScan() }
                 }
                 Label { visible: telemetry.busy && telemetry.page==="Analysis"; text: "Analyzing metadata…"; color: window.soft }
@@ -286,6 +323,87 @@ ApplicationWindow {
                     }
                     Label { text: "Allocated bytes are not a guaranteed reclaimable-space estimate."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    ColumnLayout {
+                        visible: window.sample.map_version===1
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Label { text: "Folder map"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                        Label {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                            text: "Largest 12 folders by allocated bytes at each level, plus other folders and direct files. Shared hardlinks count at the first observed location."
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button { text: "Back to root"; visible: window.mapLevel>=0; onClicked: window.mapBack() }
+                            Label { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText; color: window.ink; text: window.mapLevel>=0 && window.mapLevel<window.mapRoot.length ? window.mapRoot[window.mapLevel].label || "" : "Selected folder" }
+                            ComboBox {
+                                model: ["Allocated","Logical"]
+                                currentIndex: window.mapLogical ? 1 : 0
+                                Accessible.name: "Folder map size metric"
+                                onActivated: window.mapLogical=currentIndex===1
+                            }
+                        }
+                        Item {
+                            id: mapCanvas
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 184
+                            visible: window.mapRects.length>0
+                            Repeater {
+                                model: window.mapRects
+                                Button {
+                                    required property var modelData
+                                    readonly property var group: window.mapRows[modelData.index] || ({})
+                                    x: modelData.x*mapCanvas.width
+                                    y: modelData.y*mapCanvas.height
+                                    width: Math.max(0,modelData.w*mapCanvas.width-2)
+                                    height: Math.max(0,modelData.h*mapCanvas.height-2)
+                                    text: group.label || ""
+                                    Accessible.name: (group.label || "Group")+" "+window.bytes(group[window.mapKey])
+                                    onClicked: window.chooseMapGroup(modelData.index)
+                                    background: Rectangle {
+                                        radius: 3
+                                        color: parent.activeFocus || parent.hovered || window.mapSelected===parent.modelData.index ? window.selection : parent.modelData.index%2===0 ? window.accent : window.tonal
+                                        border.width: parent.activeFocus ? 2 : 0
+                                        border.color: window.ink
+                                    }
+                                    contentItem: Text {
+                                        text: parent.width>=64 && parent.height>=40 ? parent.text+"\n"+window.bytes(parent.group[window.mapKey]) : ""
+                                        color: parent.activeFocus || parent.hovered || window.mapSelected===parent.modelData.index ? window.selectedInk : parent.modelData.index%2===0 ? window.canvas : window.ink
+                                        elide: Text.ElideRight; textFormat: Text.PlainText
+                                        font.pixelSize: 12
+                                        verticalAlignment: Text.AlignVCenter; leftPadding: 4; rightPadding: 4
+                                    }
+                                }
+                            }
+                        }
+                        Label { visible: window.mapRects.length===0; text: "No nonzero file sizes for this metric."; color: window.soft }
+                        Repeater {
+                            model: window.mapRows
+                            RowLayout {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Button {
+                                    Layout.fillWidth: true
+                                    text: (modelData.label || "")+(window.mapLevel<0 && modelData.children && modelData.children.length>0 ? "  ›" : "")
+                                    Accessible.name: "Select "+(modelData.label || "group")
+                                    onClicked: window.chooseMapGroup(index)
+                                    contentItem: Text { text: parent.text; elide: Text.ElideRight; textFormat: Text.PlainText; color: window.ink; verticalAlignment: Text.AlignVCenter }
+                                }
+                                Label { text: window.bytes(modelData[window.mapKey]); color: window.ink }
+                            }
+                        }
+                        Label {
+                            visible: window.mapSelected>=0 && window.mapSelected<window.mapRows.length
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; color: window.soft
+                            text: {
+                                const g=window.mapRows[window.mapSelected]
+                                return g ? (g.label || "")+" · "+g.files+" unique files · "+window.bytes(g.logical_bytes)+" logical · "+window.bytes(g.allocated_bytes)+" allocated" : ""
+                            }
+                        }
+                        Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft; text: "Drill-down shows the captured second level only. Labels cannot be used for file operations. Zero-size groups remain in the list." }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    }
                     Label { text: "File size distribution"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
                     Label { text: "Unique regular files grouped by logical size"; color: window.soft }
                     Repeater {
