@@ -74,6 +74,15 @@ ApplicationWindow {
     property string processQuery: ""
     property int processSort: 0
     property var cpuHistory: []
+    property string queuedPage: ""
+    property double lastCpuSample: 0
+    readonly property bool protectedObservation: telemetry.busy && ["Analysis","Duplicates","Cleaner","Inspector","Desktop Startup"].includes(telemetry.page)
+    function flushNavigation() {
+        if (telemetry.busy || !queuedPage.length) return
+        const target=queuedPage
+        queuedPage=""
+        if (target===destination && !manualPage) telemetry.refresh(target)
+    }
     readonly property var filteredRows: {
         let rows = (sample.rows || []).slice()
         if (destination !== "Processes") return rows
@@ -112,24 +121,34 @@ ApplicationWindow {
     }
     readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup" || destination === "Duplicates"
     function navigate(name) {
+        if (protectedObservation) return
         destination = name
-        if (!manualPage) telemetry.refresh(name)
+        queuedPage = ""
+        if (!manualPage) {
+            if (telemetry.busy) queuedPage=name
+            else telemetry.refresh(name)
+        }
     }
     Component.onCompleted: telemetry.refresh(destination)
     Timer {
         interval: 2200
         repeat: true
         running: window.visible && !window.paused && !window.manualPage
-        onTriggered: if (!telemetry.busy) telemetry.refresh(window.destination)
+        onTriggered: if (!telemetry.busy && !window.queuedPage.length) telemetry.refresh(window.destination)
     }
     Connections {
         target: telemetry
         function onChanged() {
             if (!telemetry.busy && telemetry.page === "Overview" && window.destination === "Overview") {
+                const now=Date.now()
                 const points = window.cpuHistory.slice(-59)
-                points.push(window.available(window.sample.cpu_percent) ? window.sample.cpu_percent : null)
-                window.cpuHistory = points
+                if (window.lastCpuSample>0 && now-window.lastCpuSample>5000) points.push(null)
+                const value=window.sample.cpu_percent
+                points.push(window.available(value) && value>=0 && value<=100 ? value : null)
+                window.cpuHistory = points.slice(-60)
+                window.lastCpuSample=now
             }
+            if (!telemetry.busy && window.queuedPage.length) Qt.callLater(window.flushNavigation)
         }
     }
     FolderDialog {
@@ -185,7 +204,18 @@ ApplicationWindow {
     component ChoiceBox: ComboBox {
         id: choice
         implicitHeight: 44
+        implicitWidth: Math.max(132, contentItem.implicitWidth + leftPadding + rightPadding)
+        Layout.minimumWidth: 112
         leftPadding: 12
+        rightPadding: 36
+        contentItem: Text {
+            text: choice.displayText
+            font: choice.font
+            color: window.ink
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
         background: Rectangle {
             radius: 12; color: window.surface
             border.width: choice.activeFocus ? 2 : 1
@@ -217,7 +247,7 @@ ApplicationWindow {
         navList.forceLayout()
         ensureNavigationVisible()
         const row=navList.currentItem
-        if (!row || !row.glyphReady) return false
+        if (!row || !row.glyphReady || !row.selected) return false
         const y=row.mapToItem(navList,0,0).y
         const buttonY=y+row.height-44
         return navList.width>0 && navList.height>=44 && buttonY>=-1 &&
@@ -260,6 +290,7 @@ ApplicationWindow {
                         width: Math.max(0,navList.width-12)
                         height: modelData.section ? 70 : 44
                         readonly property bool glyphReady: navGlyph.status===Image.Ready
+                        readonly property bool selected: navAction.selected
                         ColumnLayout {
                             anchors.fill: parent; spacing: 0
                             Label {
@@ -272,16 +303,18 @@ ApplicationWindow {
                             ActionButton {
                                 text: modelData.name
                                 Layout.fillWidth: true; Layout.preferredHeight: 44
-                                enabled: !telemetry.busy
+                                id: navAction
+                                enabled: !window.protectedObservation
                                 opacity: 1
-                                checkable: true; checked: window.destination===modelData.name
+                                readonly property bool selected: window.destination===modelData.name
                                 Accessible.name: modelData.name
+                                Accessible.description: navAction.selected ? "Current workspace" : ""
                                 onClicked: window.navigate(modelData.name)
                                 background: Rectangle {
                                     radius: 12
-                                    color: parent.checked ? window.selection : parent.hovered ? window.tonal : "transparent"
+                                    color: navAction.selected ? window.selection : navAction.hovered ? window.tonal : "transparent"
                                     border.width: parent.activeFocus ? 2 : 0; border.color: window.focusRing
-                                    Rectangle { visible: parent.parent.checked; x: 3; y: 12; width: 3; height: 20; radius: 1.5; color: window.accent }
+                                    Rectangle { visible: navAction.selected; x: 3; y: 12; width: 3; height: 20; radius: 1.5; color: window.accent }
                                 }
                                 contentItem: RowLayout {
                                     spacing: 8
@@ -325,7 +358,7 @@ ApplicationWindow {
                     Label { text: window.manualPage ? "On demand · Local only" : "Live · Local only"; color: window.soft; font.pixelSize: 13 }
                 }
                 Item { Layout.fillWidth: true }
-                Label { text: telemetry.busy ? "Sampling…" : window.manualPage ? "Read-only" : window.paused ? "Paused" : "Live"; color: window.soft; font.pixelSize: 12 }
+                Label { text: window.queuedPage.length ? "Waiting…" : telemetry.busy ? "Sampling…" : window.manualPage ? "Read-only" : window.paused ? "Paused" : "Live"; color: window.soft; font.pixelSize: 12 }
                 ActionButton {
                     visible: !window.manualPage
                     text: window.paused ? "Resume" : "Pause"
@@ -334,7 +367,7 @@ ApplicationWindow {
                 }
                 ActionButton { primary: true; visible: !window.manualPage; text: "Refresh"; enabled: !telemetry.busy; onClicked: telemetry.refresh(window.destination); Accessible.name: "Refresh observations" }
             }
-            Label { visible: telemetry.error.length > 0; text: telemetry.error; color: window.ink; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Label { visible: telemetry.page===window.destination && telemetry.error.length > 0; text: telemetry.error; color: window.ink; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Label { visible: window.sample.partial === true; text: "Partial result — enumeration limit or unavailable entries"; color: window.soft; Layout.fillWidth: true }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
             Loader {
@@ -387,35 +420,49 @@ ApplicationWindow {
                 onPaint: {
                     const ctx = getContext("2d")
                     ctx.clearRect(0,0,width,height)
-                    ctx.strokeStyle = window.line
-                    ctx.lineWidth = 1
-                    for (let n=0;n<=4;n++) {
-                        const y = 1+(height-2)*n/4
-                        ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(width,y); ctx.stroke()
+                    const left=40, right=width-6, top=9, bottom=height-11
+                    if(right<=left || bottom<=top) return
+                    ctx.strokeStyle=window.line; ctx.fillStyle=window.soft
+                    ctx.font="11px sans-serif"; ctx.lineWidth=1
+                    for(let n=0;n<=4;n++){
+                        const y=top+(bottom-top)*n/4
+                        ctx.fillText(String(100-25*n)+"%",0,y+4)
+                        ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke()
                     }
-                    ctx.strokeStyle = window.accent
-                    ctx.lineWidth = 2
-                    const points = window.cpuHistory
-                    let connected = false
-                    ctx.beginPath()
-                    for (let i=0;i<points.length;i++) {
-                        const p = points[i]
-                        if (!window.available(p)) { connected=false; continue }
-                        const x = width*(60-points.length+i)/59
-                        const y = 2+(height-4)*(1-p/100)
-                        if (!connected) ctx.moveTo(x,y); else ctx.lineTo(x,y)
-                        connected=true
-                    }
-                    ctx.stroke()
-                    if (points.length===1 && window.available(points[0])) {
-                        ctx.fillStyle=window.accent
-                        ctx.beginPath()
-                        ctx.arc(width-4,Math.max(4,Math.min(height-4,2+(height-4)*(1-points[0]/100))),3,0,2*Math.PI)
-                        ctx.fill()
+                    const points=window.cpuHistory
+                    const xAt=i=>left+(right-left)*(60-points.length+i)/59
+                    const yAt=p=>top+(bottom-top)*(1-p/100)
+                    ctx.strokeStyle=window.accent; ctx.fillStyle=window.accent; ctx.lineWidth=2
+                    let start=-1
+                    for(let i=0;i<=points.length;i++){
+                        if(i<points.length && window.available(points[i])){
+                            if(start<0) start=i
+                            continue
+                        }
+                        if(start<0) continue
+                        if(i-start===1){
+                            ctx.beginPath();ctx.arc(xAt(start),yAt(points[start]),3,0,2*Math.PI);ctx.fill()
+                        }else{
+                            ctx.save()
+                            ctx.globalAlpha=0.10
+                            ctx.beginPath();ctx.moveTo(xAt(start),bottom)
+                            for(let j=start;j<i;j++) ctx.lineTo(xAt(j),yAt(points[j]))
+                            ctx.lineTo(xAt(i-1),bottom);ctx.closePath();ctx.fill();ctx.restore()
+                            ctx.beginPath();ctx.moveTo(xAt(start),yAt(points[start]))
+                            for(let j=start+1;j<i;j++) ctx.lineTo(xAt(j),yAt(points[j]))
+                            ctx.stroke()
+                        }
+                        start=-1
                     }
                 }
             }
-            Label { text: "Recent CPU samples · up to 60 · session only"; color: window.soft; font.pixelSize: 11 }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: "Older samples"; color: window.soft; font.pixelSize: 11 }
+                Item { Layout.fillWidth: true }
+                Label { text: "Latest · "+window.cpuHistory.filter(p=>window.available(p)).length+" / 60 samples"; color: window.soft; font.pixelSize: 11 }
+            }
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Session-only history · gaps indicate unavailable or interrupted sampling"; color: window.soft; font.pixelSize: 11 }
             Metric { Layout.fillWidth: true; label: "Physical memory"; value: window.sample.memory ? window.bytes(window.sample.memory.used_bytes) + " / " + window.bytes(window.sample.memory.total_bytes) : "Unavailable"; fraction: window.sample.memory && window.sample.memory.total_bytes>0 ? window.sample.memory.used_bytes/window.sample.memory.total_bytes : -1 }
             Metric { Layout.fillWidth: true; label: "Swap"; value: window.sample.memory ? window.bytes(window.sample.memory.swap_total_bytes-window.sample.memory.swap_free_bytes) + " / " + window.bytes(window.sample.memory.swap_total_bytes) : "Unavailable"; fraction: window.sample.memory && window.sample.memory.swap_total_bytes>0 ? 1-window.sample.memory.swap_free_bytes/window.sample.memory.swap_total_bytes : -1 }
             Metric { Layout.fillWidth: true; label: "Uptime"; value: window.available(window.sample.uptime_seconds) ? Math.floor(window.sample.uptime_seconds/3600)+" h "+Math.floor(window.sample.uptime_seconds%3600/60)+" min" : "Unavailable" }
@@ -496,11 +543,25 @@ ApplicationWindow {
                 Label { text: "Memory composition & pressure"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink }
                 Repeater {
                     model: [{k:"MemFree",label:"Free memory"},{k:"Buffers",label:"Buffers"},{k:"Cached",label:"Page cache"},{k:"SReclaimable",label:"Reclaimable slab"},{k:"Shmem",label:"Shared memory"},{k:"AnonPages",label:"Anonymous pages"},{k:"psi_some_avg10",label:"Some memory pressure (10 s)"},{k:"psi_full_avg10",label:"Full memory pressure (10 s)"}]
-                    RowLayout {
+                    ColumnLayout {
                         required property var modelData
                         Layout.fillWidth: true
-                        Label { text: modelData.label; color: window.ink; Layout.fillWidth: true }
-                        Label { text: modelData.k.startsWith("psi") ? window.pct(window.sample[modelData.k]) : window.bytes(window.sample[modelData.k]); color: window.soft }
+                        spacing: 4
+                        readonly property bool pressure: modelData.k.startsWith("psi")
+                        readonly property var value: window.sample[modelData.k]
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: modelData.label; color: window.ink; Layout.fillWidth: true }
+                            Label { text: parent.parent.pressure ? window.pct(parent.parent.value) : window.bytes(parent.parent.value); color: window.soft }
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: window.tonal
+                            visible: window.available(parent.value) && (parent.pressure || (window.available(window.sample.MemTotal) && window.sample.MemTotal>0))
+                            Rectangle {
+                                height: parent.height; radius: 3; color: window.accent
+                                width: parent.visible ? parent.width*Math.max(0,Math.min(1,parent.parent.value/(parent.parent.pressure ? 100 : window.sample.MemTotal))) : 0
+                            }
+                        }
                     }
                 }
                 Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Memory fields overlap; do not sum them. Available memory includes reclaimable memory."; color: window.soft }
@@ -615,6 +676,7 @@ ApplicationWindow {
                             ActionButton { text: "Back to root"; visible: window.mapLevel>=0; onClicked: window.mapBack() }
                             Label { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText; color: window.ink; text: window.mapLevel>=0 && window.mapLevel<window.mapRoot.length ? window.mapRoot[window.mapLevel].label || "" : "Selected folder" }
                             ChoiceBox {
+                                objectName: "mapMetricSelector"
                                 model: ["Allocated","Logical"]
                                 currentIndex: window.mapLogical ? 1 : 0
                                 Accessible.name: "Folder map size metric"
@@ -784,9 +846,11 @@ ApplicationWindow {
     Component {
         id: hardwarePage
         ScrollView {
+            id: hardwareScroll
             contentWidth: availableWidth
+            clip: true
             ColumnLayout {
-                width: parent.width
+                width: hardwareScroll.availableWidth
                 spacing: 12
                 Label { text: "Power and battery"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
                 Label { visible: !(window.sample.batteries || []).length; text: window.sample.power_available ? "No battery detected" : "Power supply data unavailable"; color: window.soft }
@@ -797,7 +861,12 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Metric { Layout.fillWidth: true; label: "Battery "+modelData.index+" · "+modelData.status; value: window.pct(modelData.capacity_percent); fraction: window.available(modelData.capacity_percent) ? modelData.capacity_percent/100 : -1 }
                         Label { text: "Reported cycles: "+(window.available(modelData.cycle_count) ? String(modelData.cycle_count) : "Unavailable"); color: window.soft }
-                        Label { text: "Energy: "+(window.available(modelData.energy_now_uwh) ? (modelData.energy_now_uwh/1000000).toFixed(2)+" Wh" : "Unavailable"); color: window.soft }
+                        Label { text: "Stored energy: "+(window.available(modelData.energy_now_uwh) ? (modelData.energy_now_uwh/1000000).toFixed(2)+" Wh" : "Unavailable"); color: window.soft }
+                        Label {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap
+                            text: "Reported full / design energy: "+(window.available(modelData.energy_full_uwh) ? (modelData.energy_full_uwh/1000000).toFixed(2)+" Wh" : "Unavailable")+" / "+(window.available(modelData.energy_design_uwh) ? (modelData.energy_design_uwh/1000000).toFixed(2)+" Wh" : "Unavailable")
+                            color: window.soft
+                        }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
                     }
                 }
@@ -808,9 +877,11 @@ ApplicationWindow {
                     ColumnLayout {
                         required property var modelData
                         Layout.fillWidth: true
-                        Metric { Layout.fillWidth: true; label: "Graphics "+modelData.index; value: window.pct(modelData.busy_percent); fraction: window.available(modelData.busy_percent) ? modelData.busy_percent/100 : -1 }
+                        Label { text: "Graphics "+modelData.index; font.weight: Font.DemiBold; color: window.ink }
+                        Metric { visible: window.available(modelData.busy_percent); Layout.fillWidth: true; label: "GPU utilization"; value: window.pct(modelData.busy_percent); fraction: window.available(modelData.busy_percent) ? modelData.busy_percent/100 : -1 }
+                        Label { visible: !window.available(modelData.busy_percent); Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Utilization not reported by this driver interface"; color: window.soft }
                         Label { text: "PCI vendor / device: "+(modelData.vendor_id || "Unavailable")+" / "+(modelData.device_id || "Unavailable"); color: window.soft; textFormat: Text.PlainText }
-                        Label { text: "VRAM used / total: "+window.bytes(modelData.vram_used_bytes)+" / "+window.bytes(modelData.vram_total_bytes); color: window.soft }
+                        Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: window.available(modelData.vram_total_bytes) ? "VRAM used / total: "+window.bytes(modelData.vram_used_bytes)+" / "+window.bytes(modelData.vram_total_bytes) : "Dedicated VRAM capacity not reported"; color: window.soft }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
                     }
                 }
@@ -1085,6 +1156,8 @@ ApplicationWindow {
                     onTextEdited: window.autostartQuery=text
                 }
                 ChoiceBox {
+                    objectName: "autostartStateSelector"
+                    Layout.preferredWidth: 164
                     model: startupView.stateNames
                     currentIndex: window.autostartFilter
                     Accessible.name: "Startup state filter"
@@ -1133,16 +1206,19 @@ ApplicationWindow {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
                 text: serviceView.startup ? "Installed service-unit enablement, not actual boot execution or desktop autostart. Read-only." : "Loaded service units in the local user and system managers. Inactive does not mean unhealthy. Read-only."
             }
-            SearchField {
-                Layout.fillWidth: true
-                placeholderText: "Filter unit names"
-                Accessible.name: "Filter service unit names"
-                text: window.serviceQuery
-                onTextEdited: window.serviceQuery=text
-            }
             RowLayout {
                 Layout.fillWidth: true
+                SearchField {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 100
+                    placeholderText: "Filter unit names"
+                    Accessible.name: "Filter service unit names"
+                    text: window.serviceQuery
+                    onTextEdited: window.serviceQuery=text
+                }
                 ChoiceBox {
+                    objectName: "serviceScopeSelector"
+                    Layout.preferredWidth: 140
                     model: ["All scopes","User","System"]
                     currentIndex: ["all","user","system"].indexOf(window.serviceScope)
                     Accessible.name: "Service scope"
@@ -1154,7 +1230,6 @@ ApplicationWindow {
                     checked: window.failedOnly
                     onToggled: window.failedOnly=checked
                 }
-                Item { Layout.fillWidth: true }
             }
             Repeater {
                 model: serviceView.currentSample ? window.sample.scopes || [] : []
@@ -1214,7 +1289,8 @@ ApplicationWindow {
                     maximumLength: 128
                 }
                 ChoiceBox {
-                    Layout.preferredWidth: 120
+                    objectName: "processSortSelector"
+                    Layout.preferredWidth: 140
                     model: ["Memory", "CPU share", "PID"]
                     currentIndex: window.processSort
                     onActivated: window.processSort = currentIndex
