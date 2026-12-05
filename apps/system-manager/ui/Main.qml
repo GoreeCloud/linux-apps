@@ -74,6 +74,46 @@ ApplicationWindow {
     property string processQuery: ""
     property int processSort: 0
     property var cpuHistory: []
+    property string storageQuery: ""
+    property int storageFilter: 0
+    property string storageSelected: ""
+    readonly property var storageRows: sample.kind==="block_devices" ? sample.rows || [] : []
+    function storageKind(row) {
+        if(row.kind==="partition") return "partition"
+        if(/^loop[0-9]+$/.test(row.name)) return "loop"
+        return "device"
+    }
+    function storageMatches(rows, filter, query) {
+        const needle=query.trim().toLowerCase()
+        return rows.filter(r=>(filter===0 || storageKind(r)===["","device","partition","loop"][filter]) &&
+            String(r.name).toLowerCase().includes(needle)).slice().sort((a,b)=>{
+                const av=available(a.capacity_bytes) && a.capacity_bytes>=0 ? a.capacity_bytes : -1
+                const bv=available(b.capacity_bytes) && b.capacity_bytes>=0 ? b.capacity_bytes : -1
+                return bv-av || String(a.name).localeCompare(String(b.name))
+            })
+    }
+    function storageMaximum(rows) {
+        return rows.reduce((max,r)=>available(r.capacity_bytes) && r.capacity_bytes>=0 ? Math.max(max,r.capacity_bytes) : max,0)
+    }
+    readonly property var storageVisible: storageMatches(storageRows,storageFilter,storageQuery)
+    readonly property real storageMax: storageMaximum(storageRows)
+    readonly property var storageDetail: storageVisible.find(r=>r.name===storageSelected) || null
+    function storageFixtureOk() {
+        const rows=[{name:"disk",kind:"block_device",capacity_bytes:100},
+            {name:"disk1",kind:"partition",capacity_bytes:80},
+            {name:"loop0",kind:"block_device",capacity_bytes:5},
+            {name:"unknown",kind:"block_device",capacity_bytes:null},
+            {name:"loop1",kind:"block_device",capacity_bytes:0}]
+        const all=storageMatches(rows,0,"")
+        return all.length===5 && all[0].name==="disk" && all[4].name==="unknown" &&
+            storageMatches(rows,1,"").length===2 && storageMatches(rows,2,"").length===1 &&
+            storageMatches(rows,3,"").length===2 && storageMatches(rows,0,"DISK1").length===1 &&
+            storageMatches(rows,0,"missing").length===0 && storageMaximum(rows)===100 &&
+            storageMaximum([{capacity_bytes:null}])===0
+    }
+    onStorageVisibleChanged: {
+        if(storageSelected.length && !storageVisible.some(r=>r.name===storageSelected)) storageSelected=""
+    }
     property string queuedPage: ""
     property double lastCpuSample: 0
     readonly property bool protectedObservation: telemetry.busy && ["Analysis","Duplicates","Cleaner","Inspector","Desktop Startup"].includes(telemetry.page)
@@ -373,7 +413,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "CPU" ? cpuPage : window.destination === "Analysis" ? analysisPage : window.destination === "Duplicates" ? duplicatePage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "CPU" ? cpuPage : window.destination === "Storage" ? storagePage : window.destination === "Analysis" ? analysisPage : window.destination === "Duplicates" ? duplicatePage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : window.destination === "Hierarchy" ? hierarchyPage : window.destination === "Desktop Startup" ? autostartPage : (window.destination === "Services" || window.destination === "Startup") ? servicePage : tablePage
             }
         }
     }
@@ -1270,6 +1310,95 @@ ApplicationWindow {
                 }
             }
             Label { visible: serviceView.currentSample && serviceView.rows.length===0 && !telemetry.busy; text: "No matching entries"; color: window.soft }
+        }
+    }
+    Component {
+        id: storagePage
+        ColumnLayout {
+            spacing: 9
+            Label { text: "Block devices"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+            RowLayout {
+                Layout.fillWidth: true
+                SearchField {
+                    Layout.fillWidth: true; Layout.minimumWidth: 100
+                    placeholderText: "Find block device"
+                    text: window.storageQuery; maximumLength: 128
+                    onTextEdited: window.storageQuery=text
+                    Accessible.name: "Search block devices"
+                }
+                ChoiceBox {
+                    objectName: "storageKindSelector"
+                    Layout.preferredWidth: 148
+                    model: ["All devices","Other devices","Partitions","Loop devices"]
+                    currentIndex: window.storageFilter
+                    onActivated: window.storageFilter=currentIndex
+                    Accessible.name: "Filter block device type"
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: window.storageVisible.length+" of "+window.storageRows.length+" observed"; color: window.soft }
+                Item { Layout.fillWidth: true }
+                Label { text: "Scale: "+window.bytes(window.storageMax); color: window.soft }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                text: "Capacity compared with the largest observed device. Partitions, loop and other devices can overlap; do not add these sizes."
+                color: window.soft
+            }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                Layout.minimumHeight: 72; clip: true
+                model: window.storageVisible
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Item {
+                    required property var modelData
+                    width: ListView.view.width-8; height: 64
+                    ActionButton {
+                        id: storageRow
+                        anchors.fill: parent; anchors.bottomMargin: 3
+                        text: modelData.name
+                        Accessible.name: modelData.name+", "+window.bytes(modelData.capacity_bytes)+", "+window.storageKind(modelData)
+                        Accessible.description: window.storageSelected===modelData.name ? "Selected observation" : "Show device observation"
+                        onClicked: window.storageSelected=window.storageSelected===modelData.name ? "" : modelData.name
+                        background: Rectangle {
+                            radius: 12
+                            color: window.storageSelected===modelData.name ? window.selection : storageRow.hovered ? window.tonal : "transparent"
+                            border.width: storageRow.activeFocus ? 2 : 0
+                            border.color: window.focusRing
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 4
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Glyph { name: "folder"; Layout.preferredWidth: 18; Layout.preferredHeight: 18 }
+                                Label { text: modelData.name; color: window.ink; font.weight: Font.Medium; textFormat: Text.PlainText }
+                                Label { Layout.fillWidth: true; elide: Text.ElideRight; text: window.storageKind(modelData)==="partition" ? "Partition" : window.storageKind(modelData)==="loop" ? "Loop" : "Block device"; color: window.soft; font.pixelSize: 12 }
+                                Label { text: window.bytes(modelData.capacity_bytes); color: window.ink }
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 7
+                                radius: 3.5; color: window.tonal
+                                visible: window.available(modelData.capacity_bytes) && modelData.capacity_bytes>=0 && window.storageMax>0
+                                Rectangle { height: parent.height; radius: 3.5; color: window.accent; width: parent.visible ? parent.width*Math.min(1,Math.max(0,modelData.capacity_bytes/window.storageMax)) : 0 }
+                            }
+                        }
+                    }
+                }
+            }
+            Label { visible: window.sample.kind==="block_devices" && !window.storageVisible.length; text: "No matching block devices."; color: window.soft }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { Layout.fillWidth: true; text: window.storageDetail ? window.storageDetail.name+" · "+window.bytes(window.storageDetail.capacity_bytes) : "Select a device to review its observed capacity"; elide: Text.ElideRight; textFormat: Text.PlainText; font.weight: Font.DemiBold; color: window.ink }
+                ActionButton { text: "Clear"; visible: !!window.storageDetail; onClicked: window.storageSelected="" }
+                ActionButton { text: "Analyze folder"; onClicked: window.navigate("Analysis"); enabled: !window.protectedObservation; Accessible.name: "Open owned-folder analysis workspace" }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                text: "Read-only inventory · name is a snapshot label, not a persistent device identity. Filesystem usage, parent relationships and mount state are not inferred."
+                color: window.soft; font.pixelSize: 12
+            }
         }
     }
     Component {
