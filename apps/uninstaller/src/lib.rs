@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::fs::File;
+use std::io::Read;
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -18,13 +18,19 @@ pub struct Package {
 }
 
 fn valid_name(s: &str) -> bool {
-    s.len() >= 2 && s.len() <= 255 && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
+    s.len() >= 2
+        && s.len() <= 255
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
 }
 
 fn valid_arch(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !s.is_empty()
+        && s.len() <= 64
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn flag(s: Option<&&str>) -> Option<bool> {
@@ -42,15 +48,38 @@ impl Package {
 
     pub fn blocked(&self) -> bool {
         // Unknown metadata is conservatively blocked; this is not a complete OS policy.
-        self.essential != Some(false) || self.protected != Some(false) || self.held
-            || !matches!(self.priority.as_str(), "important" | "standard" | "optional" | "extra")
+        self.essential != Some(false)
+            || self.protected != Some(false)
+            || self.held
+            || !matches!(
+                self.priority.as_str(),
+                "important" | "standard" | "optional" | "extra"
+            )
             || matches!(self.priority.as_str(), "important" | "standard")
-            || matches!(self.name.as_str(),
-                "apt" | "dpkg" | "sudo" | "systemd" | "systemd-sysv" | "libc6" | "polkitd"
-                | "network-manager" | "openssh-server" | "openssh-client" | "dbus" | "login"
-                | "passwd" | "bash" | "coreutils" | "cryptsetup" | "init")
-            || self.name.starts_with("linux-image") || self.name.starts_with("grub")
-            || self.name.starts_with("systemd") || self.name.starts_with("libpam")
+            || matches!(
+                self.name.as_str(),
+                "apt"
+                    | "dpkg"
+                    | "sudo"
+                    | "systemd"
+                    | "systemd-sysv"
+                    | "libc6"
+                    | "polkitd"
+                    | "network-manager"
+                    | "openssh-server"
+                    | "openssh-client"
+                    | "dbus"
+                    | "login"
+                    | "passwd"
+                    | "bash"
+                    | "coreutils"
+                    | "cryptsetup"
+                    | "init"
+            )
+            || self.name.starts_with("linux-image")
+            || self.name.starts_with("grub")
+            || self.name.starts_with("systemd")
+            || self.name.starts_with("libpam")
     }
 
     pub fn json(&self) -> String {
@@ -90,18 +119,25 @@ pub fn parse_status(input: &str) -> Result<Vec<Package>, &'static str> {
             return Err("invalid status");
         }
         if tokens[2] == "installed" {
-            if tokens[1] != "ok" || !matches!(tokens[0], "install" | "hold" | "deinstall" | "purge") {
+            if tokens[1] != "ok" || !matches!(tokens[0], "install" | "hold" | "deinstall" | "purge")
+            {
                 return Err("uncertain installed state");
             }
             let name = *fields.get("Package").ok_or("missing package")?;
             let arch = *fields.get("Architecture").ok_or("missing architecture")?;
             let version = *fields.get("Version").ok_or("missing version")?;
-            if !valid_name(name) || !valid_arch(arch) || version.is_empty()
-                || version.len() > 512 || version.chars().any(char::is_control) {
+            if !valid_name(name)
+                || !valid_arch(arch)
+                || version.is_empty()
+                || version.len() > 512
+                || version.chars().any(char::is_control)
+            {
                 return Err("invalid package identity");
             }
             let p = Package {
-                name: name.into(), arch: arch.into(), version: version.into(),
+                name: name.into(),
+                arch: arch.into(),
+                version: version.into(),
                 installed_kib: fields.get("Installed-Size").and_then(|s| s.parse().ok()),
                 essential: flag(fields.get("Essential")),
                 protected: flag(fields.get("Protected")),
@@ -125,8 +161,18 @@ pub fn parse_status(input: &str) -> Result<Vec<Package>, &'static str> {
             }
         } else {
             let (key, val) = line.split_once(':').ok_or("invalid control field")?;
-            if matches!(key, "Package" | "Status" | "Architecture" | "Version" | "Installed-Size" | "Essential" | "Protected" | "Priority")
-                && fields.insert(key, val.trim()).is_some() {
+            if matches!(
+                key,
+                "Package"
+                    | "Status"
+                    | "Architecture"
+                    | "Version"
+                    | "Installed-Size"
+                    | "Essential"
+                    | "Protected"
+                    | "Priority"
+            ) && fields.insert(key, val.trim()).is_some()
+            {
                 return Err("duplicate identity or safety field");
             }
             // Track other headers only to allow their continuation lines.
@@ -139,9 +185,12 @@ pub fn parse_status(input: &str) -> Result<Vec<Package>, &'static str> {
 }
 
 pub fn inventory() -> Result<Vec<Package>, String> {
-    let f = File::open("/var/lib/dpkg/status").map_err(|e| format!("dpkg inventory unavailable: {e}"))?;
+    let f = File::open("/var/lib/dpkg/status")
+        .map_err(|e| format!("dpkg inventory unavailable: {e}"))?;
     let mut bytes = Vec::new();
-    f.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    f.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
         return Err("dpkg inventory exceeds limit".into());
     }
@@ -154,7 +203,10 @@ pub fn resolve<'a>(items: &'a [Package], id: &str) -> Result<&'a Package, &'stat
         if !valid_name(name) || !valid_arch(arch) {
             return Err("invalid package identity");
         }
-        return items.iter().find(|p| p.name == name && p.arch == arch).ok_or("package not installed");
+        return items
+            .iter()
+            .find(|p| p.name == name && p.arch == arch)
+            .ok_or("package not installed");
     }
     if !valid_name(id) {
         return Err("invalid package identity");
@@ -202,17 +254,23 @@ mod tests {
 
     #[test]
     fn config_only_not_installed() {
-        let input = record("demo", "amd64", "").replace("install ok installed", "deinstall ok config-files");
+        let input = record("demo", "amd64", "")
+            .replace("install ok installed", "deinstall ok config-files");
         assert!(parse_status(&input).unwrap().is_empty());
     }
 
     #[test]
     fn protection_and_hold() {
-        for extra in ["Essential: yes\n", "Protected: yes\n", "Essential: unknown\n"] {
+        for extra in [
+            "Essential: yes\n",
+            "Protected: yes\n",
+            "Essential: unknown\n",
+        ] {
             let p = parse_status(&record("demo", "amd64", extra)).unwrap();
             assert!(p[0].blocked());
         }
-        let input = record("demo", "amd64", "").replace("install ok installed", "hold ok installed");
+        let input =
+            record("demo", "amd64", "").replace("install ok installed", "hold ok installed");
         assert!(parse_status(&input).unwrap()[0].blocked());
         assert!(parse_status(&record("apt", "amd64", "")).unwrap()[0].blocked());
     }

@@ -24,16 +24,27 @@ fn run(args: &[String]) -> Result<(), String> {
                 println!("{}", list_json(&items));
             } else {
                 for p in items {
-                    println!("{}\t{}\t{} KiB\t{}", p.id(), p.version,
+                    println!(
+                        "{}\t{}\t{} KiB\t{}",
+                        p.id(),
+                        p.version,
                         p.installed_kib.map_or("unknown".into(), |v| v.to_string()),
-                        if p.blocked() {"protected/uncertain"} else {"inspection only"});
+                        if p.blocked() {
+                            "protected/uncertain"
+                        } else {
+                            "inspection only"
+                        }
+                    );
                 }
             }
         }
         ["apps", "inspect", id] => {
             let items = inventory()?;
             let p = resolve(&items, id)?;
-            println!("{{\"schema_version\":1,\"kind\":\"package_detail\",\"package\":{}}}", p.json());
+            println!(
+                "{{\"schema_version\":1,\"kind\":\"package_detail\",\"package\":{}}}",
+                p.json()
+            );
         }
         ["remove", id, "--dry-run"] => {
             let items = inventory()?;
