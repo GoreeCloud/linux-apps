@@ -5,6 +5,7 @@ pub mod clean;
 pub mod diagnostics;
 pub mod duplicates;
 pub mod extended;
+mod filesystems;
 pub mod hardware;
 pub mod scan;
 pub mod services;

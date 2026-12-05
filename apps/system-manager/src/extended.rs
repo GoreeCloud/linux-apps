@@ -328,7 +328,12 @@ pub fn observe(command: &str) -> Option<String> {
         }
         "storage" => {
             let (rows, partial) = block_rows().ok()?;
-            Some(envelope("block_devices", rows, partial))
+            let mut result = envelope("block_devices", rows, partial);
+            result.pop();
+            result.push_str(",\"filesystems\":");
+            result.push_str(&crate::filesystems::observe());
+            result.push('}');
+            Some(result)
         }
         _ => None,
     }
