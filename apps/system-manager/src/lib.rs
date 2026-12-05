@@ -1,4 +1,6 @@
 //! Read-only Linux telemetry. No shell, network, writes or privilege escalation.
+mod capacity;
+pub mod clean;
 pub mod extended;
 pub mod scan;
 use std::fs::File;

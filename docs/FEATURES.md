@@ -1,3 +1,5 @@
 # Features
 
 System Manager development preview includes read-only aggregate/per-core CPU, RAM/swap/uptime and composition/PSI, same-UID process sampling and block capacities. The storage workspace adds explicit local metadata-only directory analysis on Linux x86_64, bounded traversal, mount/symlink exclusion and hardlink deduplication; no cleanup or deletion. Qt Quick desktop candidate has six views, search/sort, session-only CPU history, pause/resume and manual folder analysis. See [component](../apps/system-manager/README.md) for exact contracts and limitations. No Stable release, physical desktop acceptance, process control, filesystem mutation, API/MCP or MIPS qualification.
+
+The preview-only thumbnail cache policy and filesystem capacity accounting are the next System Manager increment. Seven-view QML workspace, manual previews, bounded metadata discovery, 30-day recorded access/modification age filter, same-owner and same-mount checks, no cleanup execution. Filesystem capacity is optional on Linux glibc x86_64. No release qualification or guaranteed reclaimable-space calculation.

@@ -53,16 +53,23 @@ ApplicationWindow {
     palette.highlight: accent
     function available(value) { return value !== undefined && value !== null && typeof value === "number" && isFinite(value) }
     function pct(value) { return available(value) ? value.toFixed(1) + "%" : "Unavailable" }
-    function bytes(value) { return available(value) ? (value / 1073741824).toFixed(2) + " GiB" : "Unavailable" }
+    function bytes(value) {
+        if (!available(value) || value < 0) return "Unavailable"
+        if (value < 1024) return value.toFixed(0)+" B"
+        if (value < 1048576) return (value/1024).toFixed(1)+" KiB"
+        if (value < 1073741824) return (value/1048576).toFixed(1)+" MiB"
+        return (value/1073741824).toFixed(2)+" GiB"
+    }
+    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner"
     function navigate(name) {
         destination = name
-        if (name !== "Analysis") telemetry.refresh(name)
+        if (!manualPage) telemetry.refresh(name)
     }
     Component.onCompleted: telemetry.refresh(destination)
     Timer {
         interval: 2200
         repeat: true
-        running: window.visible && !window.paused && window.destination !== "Analysis"
+        running: window.visible && !window.paused && !window.manualPage
         onTriggered: if (!telemetry.busy) telemetry.refresh(window.destination)
     }
     Connections {
@@ -95,7 +102,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "CPU", "Memory", "Storage", "Analysis"]
+                    model: ["Overview", "Processes", "CPU", "Memory", "Storage", "Analysis", "Cleaner"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -143,7 +150,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : tablePage
             }
         }
     }
@@ -269,6 +276,73 @@ ApplicationWindow {
                         }
                     }
                     Label { text: "Allocated bytes are not a guaranteed reclaimable-space estimate."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    Label { text: "Filesystem capacity"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                    Metric {
+                        Layout.fillWidth: true
+                        label: "Used / total"
+                        value: window.sample.filesystem ? window.bytes(window.sample.filesystem.used_bytes)+" / "+window.bytes(window.sample.filesystem.total_bytes) : "Unavailable"
+                        fraction: window.sample.filesystem && window.sample.filesystem.total_bytes>0 ? window.sample.filesystem.used_bytes/window.sample.filesystem.total_bytes : -1
+                    }
+                    Repeater {
+                        model: [{key:"available_bytes",title:"Available to ordinary users"},{key:"free_bytes",title:"Total free"},{key:"reserved_bytes",title:"Free but unavailable to ordinary users"}]
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Label { Layout.fillWidth: true; text: modelData.title; color: window.ink; wrapMode: Text.WordWrap }
+                            Label { text: window.sample.filesystem ? window.bytes(window.sample.filesystem[modelData.key]) : "Unavailable"; color: window.soft }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Component {
+        id: cleanerPage
+        ScrollView {
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: parent.width
+                spacing: 12
+                Label { text: "Thumbnail cache review"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Preview only · old same-user thumbnails · 30-day age threshold. No content reads or deletion."; color: window.soft }
+                RowLayout {
+                    Button { text: "Run preview"; enabled: !telemetry.busy; onClicked: telemetry.previewCleaner(); Accessible.name: "Run thumbnail cache preview" }
+                    Button { text: "Cancel"; enabled: telemetry.busy && telemetry.page==="Cleaner"; onClicked: telemetry.cancelScan() }
+                }
+                Label { visible: window.sample.kind!=="clean_preview" && !telemetry.busy; text: "Run a preview to inspect the supported cache categories."; color: window.soft; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: window.sample.kind==="clean_preview"
+                    spacing: 12
+                    Label { text: window.sample.cache_present ? "Thumbnail cache found" : "No thumbnail cache found"; color: window.ink }
+                    Metric {
+                        Layout.fillWidth: true
+                        label: "Observed candidate allocation"
+                        value: window.bytes((window.sample.rows || []).reduce((sum,r)=>sum+r.allocated_bytes,0))
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: "Thumbnail size"; Layout.fillWidth: true; color: window.soft }
+                        Label { text: "Files"; Layout.preferredWidth: 60; color: window.soft }
+                        Label { text: "Allocated"; Layout.preferredWidth: 100; color: window.soft }
+                    }
+                    Repeater {
+                        model: window.sample.rows || []
+                        ColumnLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label { text: modelData.rule.replace("thumbnail_",""); textFormat: Text.PlainText; Layout.fillWidth: true; color: window.ink }
+                                Label { text: String(modelData.candidate_files); Layout.preferredWidth: 60; color: window.ink }
+                                Label { text: window.bytes(modelData.allocated_bytes); Layout.preferredWidth: 100; color: window.ink }
+                            }
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                        }
+                    }
+                    Label { text: "Excluded: "+String(window.sample.excluded)+" · unavailable: "+String(window.sample.unavailable); color: window.soft; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                    Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft; text: "Not proof of inactivity or reclaimable space. Cleanup execution is intentionally unavailable." }
                 }
             }
         }

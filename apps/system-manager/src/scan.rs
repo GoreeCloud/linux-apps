@@ -13,22 +13,22 @@ const O_NOFOLLOW: i32 = 0o400000;
 const O_DIRECTORY: i32 = 0o200000;
 const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 32;
-fn invalid() -> io::Error {
+pub(crate) fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "unsupported or unsafe scan target",
     )
 }
-fn fdpath(f: &File) -> PathBuf {
+pub(crate) fn fdpath(f: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()))
 }
-fn open_node(path: &Path, directory: bool) -> io::Result<File> {
+pub(crate) fn open_node(path: &Path, directory: bool) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(O_PATH | O_NOFOLLOW | if directory { O_DIRECTORY } else { 0 })
         .open(path)
 }
-fn open_root(path: &Path) -> io::Result<File> {
+pub(crate) fn open_root(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {
         return Err(invalid());
     }
@@ -53,7 +53,7 @@ fn open_root(path: &Path) -> io::Result<File> {
     }
     Ok(dir)
 }
-fn mount_id(f: &File) -> io::Result<u64> {
+pub(crate) fn mount_id(f: &File) -> io::Result<u64> {
     let s = super::bounded_read(&format!("/proc/self/fdinfo/{}", f.as_raw_fd()))?;
     let mut ids = s.lines().filter_map(|l| l.strip_prefix("mnt_id:"));
     let id = ids
@@ -78,10 +78,22 @@ pub struct Summary {
     boundaries: usize,
     unavailable: usize,
     partial: bool,
+    capacity: Option<crate::capacity::Capacity>,
 }
 impl Summary {
     pub fn json(&self) -> String {
-        format!("{{\"schema_version\":1,\"kind\":\"directory_scan\",\"entries\":{},\"unique_files\":{},\"directories\":{},\"logical_bytes\":{},\"allocated_bytes\":{},\"duplicate_hardlinks\":{},\"symlinks_skipped\":{},\"special_skipped\":{},\"mount_boundaries_skipped\":{},\"unavailable\":{},\"partial\":{}}}",self.entries,self.files,self.directories,self.logical,self.allocated,self.hardlinks,self.symlinks,self.other,self.boundaries,self.unavailable,self.partial)
+        let mut json = format!("{{\"schema_version\":1,\"kind\":\"directory_scan\",\"entries\":{},\"unique_files\":{},\"directories\":{},\"logical_bytes\":{},\"allocated_bytes\":{},\"duplicate_hardlinks\":{},\"symlinks_skipped\":{},\"special_skipped\":{},\"mount_boundaries_skipped\":{},\"unavailable\":{},\"partial\":{}}}",self.entries,self.files,self.directories,self.logical,self.allocated,self.hardlinks,self.symlinks,self.other,self.boundaries,self.unavailable,self.partial);
+        json.pop();
+        json.push_str(",\"filesystem\":");
+        json.push_str(
+            &self
+                .capacity
+                .as_ref()
+                .map(|c| c.json())
+                .unwrap_or_else(|| "null".into()),
+        );
+        json.push('}');
+        json
     }
 }
 struct Scanner {
@@ -177,7 +189,7 @@ impl Scanner {
         }
     }
 }
-fn uid() -> io::Result<u32> {
+pub(crate) fn uid() -> io::Result<u32> {
     let text = super::bounded_read("/proc/self/status")?;
     let mut fields = text
         .lines()
@@ -212,7 +224,10 @@ fn scan_limit(path: &Path, limit: usize) -> io::Result<Summary> {
         limit,
         deadline: Instant::now() + Duration::from_secs(2),
         seen: HashSet::from([(m.dev(), m.ino())]),
-        result: Summary::default(),
+        result: Summary {
+            capacity: crate::capacity::for_fd(&root),
+            ..Summary::default()
+        },
     };
     scanner.walk(&root, 0);
     Ok(scanner.result)
