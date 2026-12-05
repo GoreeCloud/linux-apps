@@ -24,6 +24,7 @@ ApplicationWindow {
     readonly property color selectedInk: darkMode ? "#D7FAFF" : "#064D58"
     property string destination: "Overview"
     property bool paused: false
+    property string inspectPid: ""
     property string processQuery: ""
     property int processSort: 0
     property var cpuHistory: []
@@ -60,7 +61,7 @@ ApplicationWindow {
         if (value < 1073741824) return (value/1048576).toFixed(1)+" MiB"
         return (value/1073741824).toFixed(2)+" GiB"
     }
-    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner"
+    readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector"
     function navigate(name) {
         destination = name
         if (!manualPage) telemetry.refresh(name)
@@ -105,7 +106,7 @@ ApplicationWindow {
                 Label { text: "System Manager"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true }
                 Label { text: "LOCAL DEVICE"; font.pixelSize: 11; color: window.soft; Layout.bottomMargin: 20 }
                 Repeater {
-                    model: ["Overview", "Processes", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network"]
+                    model: ["Overview", "Processes", "Inspector", "CPU", "Memory", "Storage", "Analysis", "Cleaner", "Hardware", "Network", "Diagnostics"]
                     Button {
                         required property string modelData
                         text: modelData
@@ -154,7 +155,7 @@ ApplicationWindow {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : tablePage
+                sourceComponent: window.destination === "Overview" ? overview : window.destination === "Memory" ? memory : window.destination === "Analysis" ? analysisPage : window.destination === "Cleaner" ? cleanerPage : window.destination === "Hardware" ? hardwarePage : window.destination === "Network" ? networkPage : window.destination === "Diagnostics" ? diagnosticsPage : window.destination === "Inspector" ? inspectorPage : tablePage
             }
         }
     }
@@ -474,6 +475,102 @@ ApplicationWindow {
         }
     }
     Component {
+        id: diagnosticsPage
+        ScrollView {
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: parent.width
+                spacing: 12
+                Label {
+                    text: "Resource review"
+                    font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink
+                }
+                Label {
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                    text: "Preliminary thresholds · one brief CPU sample, memory snapshot and kernel 10-second PSI averages. No health score or persistent history."
+                }
+                Label {
+                    visible: window.sample.kind==="diagnostics"
+                    text: (window.sample.rows || []).filter(r=>r.state==="review").length+" review · "+(window.sample.rows || []).filter(r=>r.state==="unknown").length+" unknown"
+                    color: window.ink; font.weight: Font.DemiBold
+                }
+                Repeater {
+                    model: window.sample.rows || []
+                    ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 5
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                                text: ({cpu_busy:"CPU utilization",memory_available:"Available RAM",swap_used:"Swap utilization",memory_stall_some:"Some memory stalls",memory_stall_full:"Full memory stalls"})[modelData.id] || "Unknown metric"
+                                color: window.ink; font.weight: Font.DemiBold
+                            }
+                            Label { text: window.pct(modelData.value_percent); color: window.ink }
+                        }
+                        Label {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
+                            text: (modelData.state==="review" ? "Review" : modelData.state==="unknown" ? "Unknown" : "Not triggered")+" · threshold "+(modelData.comparison==="lte" ? "≤ " : "≥ ")+modelData.threshold_percent+"%"
+                        }
+                        Label {
+                            visible: modelData.state==="review"
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.ink
+                            text: modelData.suggestion; textFormat: Text.PlainText
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    }
+                }
+            }
+        }
+    }
+    Component {
+        id: inspectorPage
+        ScrollView {
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: parent.width
+                spacing: 12
+                Label { text: "Process details"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Inspect the current same-user process at a PID. A previously listed PID can be reused; verify the returned identity. No command arguments, paths or management operations."; color: window.soft }
+                RowLayout {
+                    Layout.fillWidth: true
+                    TextField {
+                        Layout.fillWidth: true
+                        placeholderText: "Process ID"
+                        text: window.inspectPid
+                        onTextEdited: window.inspectPid=text
+                        maximumLength: 10
+                        validator: RegularExpressionValidator { regularExpression: /[0-9]{1,10}/ }
+                        Accessible.name: "Process ID to inspect"
+                        onAccepted: if (acceptableInput && Number(text)>0 && Number(text)<=4294967295 && !telemetry.busy) telemetry.inspectProcess(text)
+                    }
+                    Button {
+                        text: "Inspect"
+                        enabled: !telemetry.busy && /^[0-9]{1,10}$/.test(window.inspectPid) && Number(window.inspectPid)>0 && Number(window.inspectPid)<=4294967295
+                        onClicked: telemetry.inspectProcess(window.inspectPid)
+                    }
+                }
+                Label { visible: window.sample.kind!=="process_inspect" && !telemetry.busy; text: "Enter a PID to begin."; color: window.soft }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: window.sample.kind==="process_inspect"
+                    Label { text: window.sample.name || ""; textFormat: Text.PlainText; font.pixelSize: 24; font.weight: Font.DemiBold; color: window.ink; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Repeater {
+                        model: [{key:"pid",title:"PID"},{key:"ppid",title:"Parent PID"},{key:"state",title:"State"},{key:"threads",title:"Threads"},{key:"start_ticks",title:"Start ticks since boot"},{key:"rss_bytes",title:"Resident memory"},{key:"swap_bytes",title:"Process swap"}]
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Label { text: modelData.title; color: window.soft; Layout.fillWidth: true }
+                            Label { text: modelData.key.endsWith("_bytes") ? window.bytes(window.sample[modelData.key]) : window.sample[modelData.key] === undefined || window.sample[modelData.key] === null ? "Unavailable" : String(window.sample[modelData.key]); color: window.ink; textFormat: Text.PlainText }
+                        }
+                    }
+                    Label { text: "Read-only snapshot · shared memory is not additive."; color: window.soft }
+                }
+            }
+        }
+    }
+    Component {
         id: tablePage
         ColumnLayout {
             spacing: 8
@@ -529,6 +626,12 @@ ApplicationWindow {
                     }
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.line }
                 }
+            }
+            Button {
+                visible: window.destination==="Processes"
+                text: "Inspect a process by PID"
+                enabled: !telemetry.busy
+                onClicked: window.navigate("Inspector")
             }
             Label { visible: window.destination==="Processes" && !telemetry.busy && window.visibleProcessCount===0; text: "No matching processes"; color: window.soft }
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: window.destination==="Processes" ? "Same-user samples · CPU share across all logical CPUs · RSS is not additive" : window.destination==="Storage" ? "Raw block capacities · partitions may overlap · not filesystem free space" : "Utilization from kernel counter deltas"; color: window.soft }

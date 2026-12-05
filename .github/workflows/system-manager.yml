@@ -135,6 +135,27 @@ jobs:
           assert subprocess.run([exe,"hardware","status"],capture_output=True).returncode==2
           print("Hardware/network and size distribution checks passed")
           PY
+      - name: Diagnostics and scoped process inspection
+        run: |
+          python3 - <<'PY'
+          import json,subprocess,os,pathlib
+          exe=str(pathlib.Path("target/debug/gc-system").resolve())
+          def run(*args): return json.loads(subprocess.check_output([exe,*args,"--json"]))
+          d=run("diagnose")
+          assert d["kind"]=="diagnostics" and len(d["rows"])==5 and d["history_available"] is False
+          for r in d["rows"]:
+              v=r["value_percent"]; t=r["threshold_percent"]
+              assert r["state"] in ("unknown","review","not_triggered")
+              assert (v is None)==(r["state"]=="unknown")
+              if v is not None and abs(v-t)>0.0001:
+                  assert (r["state"]=="review") == (v>=t if r["comparison"]=="gte" else v<=t)
+          p=run("process","inspect",str(os.getpid()))
+          assert p["kind"]=="process_inspect" and p["pid"]==os.getpid() and p["operations_supported"] is False and p["threads"]>=1
+          assert set(p)=={"schema_version","kind","pid","ppid","start_ticks","name","state","threads","rss_bytes","swap_bytes","operations_supported"}
+          for args,code in [(["process","inspect","0","--json"],2),(["process","inspect","../1","--json"],2),(["process","inspect","4294967295","--json"],1),(["process","inspect",str(os.getpid())],2),(["process","terminate",str(os.getpid()),"--json"],2),(["diagnose"],2)]:
+              assert subprocess.run([exe,*args],capture_output=True).returncode==code
+          print("Diagnostics and scoped process inspection passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -171,7 +192,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native nine-view interaction and telemetry qualification
+      - name: Native eleven-view interaction and diagnostics qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
