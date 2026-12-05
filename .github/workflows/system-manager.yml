@@ -58,6 +58,22 @@ jobs:
           s=run("storage","list")
           assert s["kind"]=="block_devices"
           assert all(r["capacity_bytes"] is None or r["capacity_bytes"]>=0 for r in s["rows"])
+          fs=s["filesystems"]
+          assert fs["scope"]=="root_and_owned_home"
+          assert [r["scope"] for r in fs["rows"]]==["root","home"]
+          for r in fs["rows"]:
+              assert set(r)=={"scope","state","filesystem_type","capacity"}
+              assert r["state"] in ("measured","unavailable","unsupported_or_unavailable","same_mount_as_root")
+              if r["state"]=="measured":
+                  c=r["capacity"]
+                  assert set(c)=={"total_bytes","used_bytes","free_bytes","available_bytes","reserved_bytes"}
+                  assert 0<=c["available_bytes"]<=c["free_bytes"]<=c["total_bytes"]
+                  assert c["used_bytes"]==c["total_bytes"]-c["free_bytes"]
+                  assert c["reserved_bytes"]==c["free_bytes"]-c["available_bytes"]
+              else:
+                  assert r["capacity"] is None
+          assert fs["rows"][0]["state"]!="same_mount_as_root"
+          print("Filesystem capacity schema/accounting passed")
           assert subprocess.run([exe,"process","list"],capture_output=True).returncode==2
           assert subprocess.run([exe,"process","terminate","1"],capture_output=True).returncode==2
           print("Extended read-only CLI smoke passed")

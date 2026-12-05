@@ -244,6 +244,32 @@ int main(int argc,char **argv) {
                    !fixtureOk.toBool() || !selectorOk("storageKindSelector","All devices")){
                     qWarning("Desktop qualification failed: storage capacity comparison/filter"); app.exit(1);return;
                 }
+                const auto fs=bridge.data().value("filesystems").toMap();
+                const auto volumes=fs.value("rows").toList();
+                if(fs.value("scope")!="root_and_owned_home" || volumes.size()!=2 ||
+                   volumes.at(0).toMap().value("scope")!="root" || volumes.at(1).toMap().value("scope")!="home" ||
+                   root->property("filesystemRows").toList().size()!=2) {
+                    qWarning("Desktop qualification failed: filesystem observation contract"); app.exit(1);return;
+                }
+                for(const auto &r:volumes){
+                    const auto row=r.toMap();
+                    if(row.value("state")=="measured"){
+                        const auto cap=row.value("capacity").toMap();
+                        const auto total=cap.value("total_bytes").toULongLong();
+                        const auto free=cap.value("free_bytes").toULongLong();
+                        const auto available=cap.value("available_bytes").toULongLong();
+                        if(available>free || free>total || cap.value("used_bytes").toULongLong()!=total-free ||
+                           cap.value("reserved_bytes").toULongLong()!=free-available){
+                            qWarning("Desktop qualification failed: filesystem accounting"); app.exit(1);return;
+                        }
+                    }
+                }
+                root->setProperty("storageMode",1);
+                auto *usage=root->findChild<QObject *>("filesystemUsageView");
+                if(!usage || !usage->property("visible").toBool()){
+                    qWarning("Desktop qualification failed: filesystem view selection"); app.exit(1);return;
+                }
+                root->setProperty("storageMode",0);
                 const auto rows=bridge.data().value("rows").toList();
                 if(root->property("storageVisible").toList().size()!=rows.size()){
                     qWarning("Desktop qualification failed: storage count"); app.exit(1);return;
@@ -396,7 +422,7 @@ int main(int argc,char **argv) {
             }
             if(++step==pages.size()) {
                 poll.stop();
-                QTimer::singleShot(350,&app,[&]{ qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, storage filter/selection/scale, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); }); return;
+                QTimer::singleShot(350,&app,[&]{ qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, storage filter/selection/scale/filesystem accounting, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); }); return;
             }
             root->setProperty("darkMode",step%2==0 || (capturePreview && pages.at(step)=="CPU"));
             root->setProperty("width",step%3==0 ? 720 : step%3==1 ? 1050 : 1150);

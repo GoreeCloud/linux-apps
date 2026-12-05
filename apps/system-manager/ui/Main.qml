@@ -74,6 +74,12 @@ ApplicationWindow {
     property string processQuery: ""
     property int processSort: 0
     property var cpuHistory: []
+    property int storageMode: 0
+    readonly property var filesystemRows: sample.kind==="block_devices" && sample.filesystems ? sample.filesystems.rows || [] : []
+    function filesystemFraction(c) {
+        if(!c || !available(c.total_bytes) || !available(c.used_bytes) || c.total_bytes<=0 || c.used_bytes<0 || c.used_bytes>c.total_bytes) return -1
+        return c.used_bytes/c.total_bytes
+    }
     property string storageQuery: ""
     property int storageFilter: 0
     property string storageSelected: ""
@@ -1316,6 +1322,16 @@ ApplicationWindow {
         id: storagePage
         ColumnLayout {
             spacing: 9
+            RowLayout {
+                Layout.fillWidth: true
+                ActionButton { text: "Devices"; primary: window.storageMode===0; onClicked: window.storageMode=0; Accessible.description: window.storageMode===0 ? "Current view" : "" }
+                ActionButton { text: "Filesystem usage"; primary: window.storageMode===1; onClicked: window.storageMode=1; Accessible.description: window.storageMode===1 ? "Current view" : "" }
+                Item { Layout.fillWidth: true }
+            }
+            ColumnLayout {
+                visible: window.storageMode===0
+                Layout.fillWidth: true; Layout.fillHeight: true
+                spacing: 9
             Label { text: "Block devices"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
             RowLayout {
                 Layout.fillWidth: true
@@ -1398,6 +1414,43 @@ ApplicationWindow {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                 text: "Read-only inventory · name is a snapshot label, not a persistent device identity. Filesystem usage, parent relationships and mount state are not inferred."
                 color: window.soft; font.pixelSize: 12
+            }
+            }
+            ScrollView {
+                id: filesystemScroll
+                objectName: "filesystemUsageView"
+                visible: window.storageMode===1
+                Layout.fillWidth: true; Layout.fillHeight: true
+                contentWidth: availableWidth; clip: true
+                ColumnLayout {
+                    width: filesystemScroll.availableWidth; spacing: 16
+                    Label { text: "Filesystem usage"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
+                    Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "System root and owned home only. Capacity describes the filesystem, not the size of a folder or partition."; color: window.soft }
+                    Label { visible: !window.filesystemRows.length; text: "No filesystem observation yet."; color: window.soft }
+                    Repeater {
+                        model: window.filesystemRows
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            readonly property var cap: modelData.capacity
+                            Layout.fillWidth: true; spacing: 7
+                            Label { text: modelData.scope==="root" ? "System root" : "Owned home"; font.pixelSize: 17; font.weight: Font.DemiBold; color: window.ink }
+                            Label { text: modelData.filesystem_type ? modelData.filesystem_type : "Filesystem type unavailable"; color: window.soft; textFormat: Text.PlainText }
+                            Metric { visible: !!parent.cap; Layout.fillWidth: true; label: "Used / total"; value: parent.cap ? window.bytes(parent.cap.used_bytes)+" / "+window.bytes(parent.cap.total_bytes) : "Unavailable"; fraction: window.filesystemFraction(parent.cap) }
+                            Repeater {
+                                model: parent.cap ? [{label:"Available",value:parent.cap.available_bytes},{label:"Free (including reserved)",value:parent.cap.free_bytes},{label:"Free but unavailable",value:parent.cap.reserved_bytes}] : []
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Label { text: modelData.label; color: window.soft; Layout.fillWidth: true }
+                                    Label { text: window.bytes(modelData.value); color: window.ink }
+                                }
+                            }
+                            Label { visible: !parent.cap; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: modelData.state==="same_mount_as_root" ? "Same mount as system root. Refer to the root observation; not counted again." : "Unsupported or unavailable. No capacity estimate."; color: window.soft }
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                        }
+                    }
+                    Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Free but unavailable = free minus available to unprivileged users. Separate mounts may share a backing filesystem. Do not sum these values. No network mount probing, mount paths or device identity disclosed."; color: window.soft; font.pixelSize: 12 }
+                }
             }
         }
     }
