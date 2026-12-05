@@ -27,6 +27,8 @@ ApplicationWindow {
     readonly property color accent: brand.brand
     readonly property var selected: backend.rows.find(r => r.id === selectedId) || ({})
     readonly property var plan: backend.preview.target && backend.preview.target.id === selectedId ? backend.preview : ({})
+    readonly property var fileEvidence: backend.evidence.target && backend.evidence.target.id === selectedId ? backend.evidence : ({})
+    readonly property int fileEvidenceCount: (fileEvidence.rows || []).length
     readonly property var filtered: {
         const q=query.trim().toLowerCase()
         let result=backend.rows.filter(r => (!q || (r.id+" "+r.version+" "+r.source+" "+r.scope).toLowerCase().includes(q))
@@ -243,6 +245,39 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                                 verticalAlignment: Text.AlignVCenter
                                 color: window.ink
+                            }
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                        Label { text: "DeepScan · recorded paths"; color: window.ink; font.weight: Font.DemiBold }
+                        Button {
+                            text: "Inspect package manifest"
+                            Layout.fillWidth: true
+                            enabled: !backend.busy && !!window.selected.id && window.selected.source==="dpkg"
+                            onClicked: backend.scan(window.selectedId)
+                            Accessible.name: "Inspect package file records without reading files"
+                        }
+                        Label {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted
+                            text: window.fileEvidence.kind ? window.fileEvidenceCount+" recorded paths · existence and exclusive ownership unverified" : "No manifest inspection for this selection."
+                        }
+                        Label {
+                            visible: !!window.fileEvidence.kind
+                            text: Object.keys(window.fileEvidence.categories || {}).map(k=>k.replace(/_/g," ")+": "+window.fileEvidence.categories[k]).join(" · ")
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted
+                        }
+                        ListView {
+                            visible: !!window.fileEvidence.kind
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(220,window.fileEvidenceCount*44)
+                            clip: true
+                            model: window.fileEvidence.rows || []
+                            ScrollBar.vertical: ScrollBar {}
+                            delegate: Label {
+                                required property var modelData
+                                width: ListView.view.width; height: 44
+                                text: modelData.path+"\n"+modelData.category.replace(/_/g," ")
+                                textFormat: Text.PlainText; elide: Text.ElideRight; color: window.ink
+                                Accessible.name: modelData.path+", "+modelData.category
                             }
                         }
                         Label { text: "Personal data and configuration retained. Reclaimable space is unknown. No execution authorization."; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.muted }

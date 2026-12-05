@@ -73,6 +73,24 @@ jobs:
           assert subprocess.run([exe, "remove", "flatpak:system:org.example.App:x86_64:stable", "--dry-run", "--simulate-apt"],capture_output=True).returncode == 2
           print("Unified catalog and cross-source refusal passed")
           PYTEST
+      - name: DeepScan manifest evidence
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          inv=json.loads(subprocess.check_output([exe,"apps","list","--format","json"]))
+          for name in ("apt","ca-certificates"):
+              p=next(r for r in inv["rows"] if r["name"]==name)
+              r=json.loads(subprocess.check_output([exe,"scan",p["id"],"--format","json"]))
+              assert r["target"]["id"]==p["id"] and r["kind"]=="package_file_evidence"
+              assert r["path_count"]==len(r["rows"])>0 and sum(r["categories"].values())==len(r["rows"])
+              assert not r["execution_allowed"] and not r["personal_data_scanned"] and not r["residual_scan_performed"] and r["reclaimable_bytes"] is None
+              assert all(not x["cleanup_allowed"] and not x["existence_verified"] and not x["exclusive_ownership_verified"] for x in r["rows"])
+          assert subprocess.run([exe,"scan","../../etc","--format","json"],capture_output=True).returncode==2
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("DeepScan manifest evidence passed")
+          PYTEST
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub mod apt;
 pub mod catalog;
+pub mod deepscan;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;

@@ -2,7 +2,7 @@
 use gc_uninstaller::{inventory, list_json, preflight, resolve};
 
 const HELP: &str = "GoreeCloud Uninstaller (read-only development preview)\n\
-  gc-uninstaller apps list [--format json]\n  gc-uninstaller apps catalog --format json\n\
+  gc-uninstaller apps list [--format json]\n  gc-uninstaller apps catalog --format json\n  gc-uninstaller scan NAME[:ARCH] --format json\n\
   gc-uninstaller apps inspect NAME[:ARCH] [--format json]\n\
   gc-uninstaller remove NAME[:ARCH] --dry-run [--format json]\n\
   gc-uninstaller --version\n\
@@ -19,6 +19,7 @@ fn run(args: &[String]) -> Result<(), String> {
         [] | ["--help"] | ["-h"] => println!("{HELP}"),
         ["--version"] => println!("gc-uninstaller {}", env!("CARGO_PKG_VERSION")),
         ["apps", "catalog"] if json => println!("{}", gc_uninstaller::catalog::catalog()),
+        ["scan", id] if json => println!("{}", gc_uninstaller::deepscan::inspect(id)?),
         ["apps", "list"] => {
             let items = inventory()?;
             if json {

@@ -1,6 +1,6 @@
 # GoreeCloud Uninstaller
 
-Independent native Linux application, development preview 0.1.0-dev.4. MIT; no third-party Rust dependencies.
+Independent native Linux application, development preview 0.1.0-dev.5. MIT; no third-party Rust dependencies.
 
 ## Implemented source
 
@@ -14,12 +14,17 @@ cargo test --locked --offline
 target/debug/gc-uninstaller --version
 target/debug/gc-uninstaller apps list --format json
 target/debug/gc-uninstaller apps catalog --format json
+target/debug/gc-uninstaller scan <installed-name:architecture> --format json
 target/debug/gc-uninstaller apps inspect <installed-name:architecture> --format json
 target/debug/gc-uninstaller remove <installed-name:architecture> --dry-run
 target/debug/gc-uninstaller remove <installed-name:architecture> --dry-run --simulate-apt
 ```
 
 Use actual installed identity from local list, not placeholder text. Keep private inventory local. The dpkg reader is not a complete application catalog: packages can include libraries and background services; the original list/inspect API remains dpkg-only. The explicit catalog enumerates dpkg, default user/system Flatpak applications and active Snap revisions, with per-source status and unique scoped IDs. Non-dpkg sources are inventory only; sizes, protection and held metadata are unknown. Named Flatpak installations, runtimes, alternate XDG roots, inactive Snap revisions and other managers are not covered. An unavailable source is not an empty source. No network downloads or package mutations. Installed size is package metadata, not reclaimable bytes. The preliminary protection classification is not sufficient for executing removal. A failed read or invalid metadata fails closed; this is not a lock-bound snapshot.
+
+## DeepScan: recorded package evidence
+
+Opt-in scan of an installed dpkg identity uses fixed read-only dpkg-query manifest and conffile queries. Classifies recorded configuration, desktop entries, icons, executable locations, MIME and service integration; merges duplicate evidence between sources, not within a malformed source. Reports obsolete configuration records and explicit uncertainty. Paths are not opened, stat-ed, traversed or deleted. Recorded paths may be directories, shared or absent; classification is not proof of file type, existence or exclusive ownership. No personal data discovery, residual discovery or reclaimable-space estimate yet. The desktop exposes the evidence with category counts and bounded list. Other managers are not supported for DeepScan yet.
 
 ## Native desktop candidate
 
