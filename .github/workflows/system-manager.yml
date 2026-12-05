@@ -110,6 +110,31 @@ jobs:
               assert c["total_bytes"]==f.f_blocks*f.f_frsize and c["used_bytes"]+c["free_bytes"]==c["total_bytes"] and c["available_bytes"]+c["reserved_bytes"]==c["free_bytes"]
               print("Preview and capacity fixture passed")
           PY
+      - name: Hardware, network and storage distribution checks
+        run: |
+          python3 - <<'PY'
+          import json,tempfile,subprocess,pathlib
+          exe=str(pathlib.Path("target/debug/gc-system").resolve())
+          def run(*args): return json.loads(subprocess.check_output([exe,*args,"--json"]))
+          h=run("hardware","status"); n=run("network","status")
+          assert h["kind"]=="hardware_status" and n["kind"]=="network_status"
+          assert all(r["capacity_percent"] is None or 0<=r["capacity_percent"]<=100 for r in h["batteries"])
+          assert all(r["celsius"] is None or -100<=r["celsius"]<=250 for r in h["thermal_zones"])
+          assert all(r["busy_percent"] is None or 0<=r["busy_percent"]<=100 for r in h["gpus"])
+          assert all(set(r)=={"index","loopback","rx_bytes","tx_bytes","rx_bytes_per_second","tx_bytes_per_second"} for r in n["rows"])
+          assert n["sample_ms"]>=300
+          with tempfile.TemporaryDirectory() as t:
+              p=pathlib.Path(t)
+              (p/"small").write_bytes(b"abc")
+              with open(p/"large","wb") as f: f.truncate(1048576)
+              s=run("storage","scan",t); b=s["size_buckets"]
+              assert b[0]["files"]==1 and b[1]["files"]==1
+              for key,overall in [("files","unique_files"),("logical_bytes","logical_bytes"),("allocated_bytes","allocated_bytes")]:
+                  assert sum(r[key] for r in b)==s[overall]
+          assert subprocess.run([exe,"network","status"],capture_output=True).returncode==2
+          assert subprocess.run([exe,"hardware","status"],capture_output=True).returncode==2
+          print("Hardware/network and size distribution checks passed")
+          PY
   qtquick-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -146,7 +171,7 @@ jobs:
           cat "$RUNNER_TEMP/system-ui.log"
           test "$rc" -eq 124
           ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign' "$RUNNER_TEMP/system-ui.log"
-      - name: Native seven-view interaction, scan and cleaner qualification
+      - name: Native nine-view interaction and telemetry qualification
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
