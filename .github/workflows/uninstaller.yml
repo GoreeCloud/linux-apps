@@ -1,0 +1,38 @@
+name: Uninstaller Linux
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/uninstaller
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --offline
+      - run: cargo build --locked --offline
+      - name: Live read-only smoke
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          exe = "target/debug/gc-uninstaller"
+          def run(*args):
+              return json.loads(subprocess.check_output([exe, *args]))
+          inv = run("apps", "list", "--format", "json")
+          assert inv["schema_version"] == 1 and inv["rows"]
+          assert not inv["complete_for_all_sources"]
+          p = inv["rows"][0]
+          assert run("apps", "inspect", p["id"])["package"] == p
+          plan = run("remove", p["id"], "--dry-run")
+          assert not plan["execution_allowed"] and not plan["solver_verified"]
+          assert plan["preserve_personal_data"] and plan["reclaimable_bytes"] is None
+          assert subprocess.run([exe, "remove", p["id"]], capture_output=True).returncode == 2
+          print("Read-only inventory and preflight smoke passed")
+          PY

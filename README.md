@@ -5,6 +5,7 @@ Monorepo for Linux-only applications and services.
 ## Applications
 
 - [GoreeCloud System Manager](apps/system-manager/README.md) — read-only Rust telemetry and CLI foundation; desktop UI and management features planned.
+- [GoreeCloud Uninstaller](apps/uninstaller/README.md) — native Linux package inventory and inspection-only removal preflight development preview.
 
 ## Documentation
 
