@@ -1,0 +1,3 @@
+# Native UI provenance
+
+Original QML/C++ implementation, MIT under repository license. Candidate semantic and Lagoon values adapted from [GoreeCloud UI token source](https://github.com/GoreeCloud/gc-ui/blob/main/tokens/gc.tokens.json), retrieved blob bb9a80f0bcf3c0718befdf12de72ab2702ecd045 (MIT per token metadata; candidate, not final visual approval). No copied third-party UI artwork. Qt Quick, QML and Qt Quick Controls are separate Qt dependencies; exact SDK/module terms, distribution obligations, notices, accessibility and visual parity remain release gates. No Qt libraries included in this source commit.
