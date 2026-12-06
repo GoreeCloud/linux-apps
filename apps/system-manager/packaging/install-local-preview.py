@@ -226,7 +226,7 @@ def qualify(bundle):
             log=p.stdout+p.stderr
             if p.returncode or "Official Pulse Frame source and 16/32/48/128 px renders verified" not in log or "Desktop self-test passed" not in log or re.search(r"TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop|QQmlApplicationEngine failed|Cannot create delegate|destroyed during incubation",log,re.I):
                 raise ValueError("native direct/alias qualification failed")
-    print("Native icon and sixteen-view qualification passed through direct and isolated alias paths",file=sys.stderr)
+    print("Native icon and workspace qualification passed through direct and isolated alias paths",file=sys.stderr)
 
 def activate(root,args):
     bundle=version_dir(root,args.version)

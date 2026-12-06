@@ -386,13 +386,18 @@ pub fn inspect(pid: u32) -> Option<String> {
     let control = crate::control::plan(pid, start, parent, &name);
     let action = control
         .as_ref()
-        .map(|(a, _)| quote(a))
+        .map(|(a, _, _)| quote(a))
         .unwrap_or_else(|| "null".into());
     let token = control
         .as_ref()
-        .map(|(_, t)| quote(t))
+        .map(|(_, t, _)| quote(t))
         .unwrap_or_else(|| "null".into());
-    Some(format!("{{\"schema_version\":1,\"kind\":\"process_inspect\",\"pid\":{pid},\"ppid\":{parent},\"start_ticks\":{start},\"name\":{},\"state\":\"{state}\",\"threads\":{},\"rss_bytes\":{},\"swap_bytes\":{},\"operations_supported\":{},\"control_action\":{action},\"control_token\":{token}}}",quote(&name),num(threads),num(rss),num(swap),control.is_some()))
+    let terminate_token = control
+        .as_ref()
+        .and_then(|(_, _, t)| t.as_ref())
+        .map(|t| quote(t))
+        .unwrap_or_else(|| "null".into());
+    Some(format!("{{\"schema_version\":1,\"kind\":\"process_inspect\",\"pid\":{pid},\"ppid\":{parent},\"start_ticks\":{start},\"name\":{},\"state\":\"{state}\",\"threads\":{},\"rss_bytes\":{},\"swap_bytes\":{},\"operations_supported\":{},\"control_action\":{action},\"control_token\":{token},\"terminate_token\":{terminate_token}}}",quote(&name),num(threads),num(rss),num(swap),control.is_some()))
 }
 
 /// Parent links must survive two samples, remain in caller scope and point to an

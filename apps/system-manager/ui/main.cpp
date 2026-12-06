@@ -162,9 +162,9 @@ public:
     Q_INVOKABLE void controlProcess(const QString &action,const QString &pid,const QString &start,const QString &token) {
         if(active || current!="Inspector" || expectedKind!="process_inspect" ||
            !values.value("operations_supported").toBool() ||
-           values.value("control_action").toString()!=action ||
-           values.value("control_token").toString()!=token ||
-           (action!="pause" && action!="resume") ||
+           (action=="terminate" ? values.value("terminate_token").toString()!=token :
+             ((action!="pause" && action!="resume") || values.value("control_action").toString()!=action ||
+              values.value("control_token").toString()!=token)) ||
            !QRegularExpression("^[0-9]{1,10}$").match(pid).hasMatch() ||
            !QRegularExpression("^[0-9]{1,16}$").match(start).hasMatch() ||
            !QRegularExpression("^[a-f0-9]{64}$").match(token).hasMatch()) return;
@@ -174,7 +174,7 @@ public:
            values.value("pid").toLongLong()!=p || values.value("start_ticks").toLongLong()!=t) return;
         controlPid=p; controlStart=t; controlAction=action;
         expectedKind="process_control"; values.clear();
-        launch("Inspector",{"process","control",action,pid,start,token,"--confirm","--json"});
+        launch("Inspector",{"process","control",action,pid,start,token,action=="terminate"?"--confirm-terminate":"--confirm","--json"});
     }
     Q_INVOKABLE void scanFolder(const QUrl &url,bool mapped) {
         if(active || !url.isLocalFile() || !url.host().isEmpty()) return;
@@ -434,12 +434,16 @@ int main(int argc,char **argv) {
             }
             if(pages.at(step)=="Inspector"){
                 auto *preview=root->findChild<QObject *>("processControlPreview");
-                if(!preview || preview->property("visible").toBool() ||
+                auto *terminate=root->findChild<QObject *>("processTerminatePreview");
+                if(!preview || preview->property("visible").toBool() || !terminate || terminate->property("visible").toBool() ||
+                   !bridge.data().value("terminate_token").isNull() ||
                    !bridge.data().value("control_action").isNull() ||
                    !bridge.data().value("control_token").isNull()){
                     qWarning("Desktop qualification failed: protected process controls"); app.exit(1);return;
                 }
                 bridge.controlProcess("pause",QString::number(QCoreApplication::applicationPid()),
+                                      bridge.data().value("start_ticks").toString(),QString(64,'0'));
+                bridge.controlProcess("terminate",QString::number(QCoreApplication::applicationPid()),
                                       bridge.data().value("start_ticks").toString(),QString(64,'0'));
                 if(bridge.busy() || bridge.data().value("kind")!="process_inspect"){
                     qWarning("Desktop qualification failed: protected control dispatch"); app.exit(1);return;

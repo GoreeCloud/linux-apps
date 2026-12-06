@@ -1,9 +1,9 @@
-//! Unprivileged, reversible process controls. No PID-based kill fallback.
+//! Unprivileged, explicitly confirmed process controls. No PID-based kill fallback.
 use crate::{bounded_read, scan};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    os::raw::{c_int, c_long},
+    os::raw::{c_int, c_long, c_short, c_ulong},
     time::{Duration, Instant},
 };
 
@@ -175,7 +175,12 @@ fn token(pid: u32, uid: u32, i: &Identity, action: &str) -> Option<String> {
     Some(out)
 }
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub fn plan(pid: u32, start: u64, parent: u32, name: &str) -> Option<(&'static str, String)> {
+pub fn plan(
+    pid: u32,
+    start: u64,
+    parent: u32,
+    name: &str,
+) -> Option<(&'static str, String, Option<String>)> {
     let uid = scan::uid().ok()?;
     let fd = open_pidfd(pid)?;
     let i = eligible(pid, uid)?;
@@ -183,16 +188,22 @@ pub fn plan(pid: u32, start: u64, parent: u32, name: &str) -> Option<(&'static s
         return None;
     }
     let action = if i.state == b'T' { "resume" } else { "pause" };
-    Some((action, token(pid, uid, &i, action)?))
+    let terminate = if matches!(i.state, b'R' | b'S') {
+        Some(token(pid, uid, &i, "terminate")?)
+    } else {
+        None
+    };
+    Some((action, token(pid, uid, &i, action)?, terminate))
 }
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub fn plan(_: u32, _: u64, _: u32, _: &str) -> Option<(&'static str, String)> {
+pub fn plan(_: u32, _: u64, _: u32, _: &str) -> Option<(&'static str, String, Option<String>)> {
     None
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
+    fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
 }
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn open_pidfd(pid: u32) -> Option<OwnedFd> {
@@ -216,15 +227,43 @@ fn send(fd: &OwnedFd, signal: c_int) -> bool {
     }
 }
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn exited(fd: &OwnedFd, timeout_ms: c_int) -> bool {
+    // POLLIN on the pinned pidfd indicates task exit, not merely a missing
+    // numeric /proc entry. HUP/error/interrupt alone is not positive evidence.
+    let mut p = PollFd {
+        fd: fd.as_raw_fd(),
+        events: 1,
+        revents: 0,
+    };
+    unsafe { poll(&mut p, 1, timeout_ms) == 1 && p.revents & 1 != 0 }
+}
+fn allowed_action(action: &str, state: u8) -> bool {
+    matches!(
+        (action, state),
+        ("pause" | "terminate", b'R' | b'S') | ("resume", b'T')
+    )
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub fn execute(pid: u32, start: u64, action: &str, expected: &str) -> Option<String> {
     let uid = scan::uid().ok()?;
     let first = eligible(pid, uid)?;
     if first.start != start || token(pid, uid, &first, action)?.as_str() != expected {
         return None;
     }
-    let signal = match (action, first.state) {
-        ("pause", b'R' | b'S') => 19,
-        ("resume", b'T') => 18,
+    if !allowed_action(action, first.state) {
+        return None;
+    }
+    let signal = match action {
+        "pause" => 19,
+        "resume" => 18,
+        "terminate" => 15,
         _ => return None,
     };
     let fd = open_pidfd(pid)?;
@@ -235,10 +274,7 @@ pub fn execute(pid: u32, start: u64, action: &str, expected: &str) -> Option<Str
     if last.start != start
         || last.parent != first.parent
         || token(pid, uid, &last, action)?.as_str() != expected
-        || !matches!(
-            (action, last.state),
-            ("pause", b'R' | b'S') | ("resume", b'T')
-        )
+        || !allowed_action(action, last.state)
     {
         return None;
     }
@@ -246,21 +282,23 @@ pub fn execute(pid: u32, start: u64, action: &str, expected: &str) -> Option<Str
         return None;
     }
     let deadline = Instant::now() + Duration::from_millis(500);
-    let mut observed = false;
-    while let Some(i) = read_identity(pid) {
-        if i.start != start || !send(&fd, 0) {
-            break;
+    let mut observed = action == "terminate" && exited(&fd, 500);
+    if action != "terminate" {
+        while let Some(i) = read_identity(pid) {
+            if i.start != start || !send(&fd, 0) {
+                break;
+            }
+            if (action == "pause" && i.state == b'T')
+                || (action == "resume" && matches!(i.state, b'R' | b'S' | b'D'))
+            {
+                observed = true;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        if (action == "pause" && i.state == b'T')
-            || (action == "resume" && matches!(i.state, b'R' | b'S' | b'D'))
-        {
-            observed = true;
-            break;
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
     Some(format!("{{\"schema_version\":1,\"kind\":\"process_control\",\"pid\":{pid},\"start_ticks\":{start},\"action\":\"{action}\",\"signal_sent\":true,\"state_observed\":{observed}}}"))
 }
@@ -272,6 +310,16 @@ pub fn execute(_: u32, _: u64, _: &str, _: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn termination_requires_running_or_sleeping_state() {
+        for state in [b'R', b'S', b'T', b't', b'Z', b'D', b'X'] {
+            assert_eq!(
+                allowed_action("terminate", state),
+                matches!(state, b'R' | b'S')
+            );
+            assert!(!allowed_action("kill", state));
+        }
+    }
     #[test]
     fn policy_rejects_protected_and_unknown() {
         let prefix = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/";
@@ -323,5 +371,7 @@ mod tests {
         };
         assert!(send(&fd, 19) && wait(true));
         assert!(send(&fd, 18) && wait(false));
+        assert!(!exited(&fd, 0));
+        assert!(send(&fd, 15) && exited(&fd, 2000));
     }
 }
