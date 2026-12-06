@@ -21,9 +21,37 @@ ApplicationWindow {
     property bool listMode:false
     property string status:"Loading local notes…"
     property var editing:null
-    property bool dirty: editor.visible && (editing ? titleField.text!==editing.title || bodyField.text!==editing.body : titleField.text.length>0 || bodyField.text.length>0)
+    NotePalette { id:notePalette }
+    ListModel { id:listItems }
+    property string noteKind:"text"
+    property int itemVersion:0
+    property bool editorWritable:!localBridge.busy&&(!editing||!editing.trashed)
+    function checklistItems(){
+        let items=[]
+        for(let i=0;i<listItems.count;i++){
+            let row=listItems.get(i)
+            items.push({text:row.itemText,checked:row.done})
+        }
+        return items
+    }
+    function checklistValid(){
+        if(listItems.count===0||listItems.count>100)return false
+        for(let i=0;i<listItems.count;i++)if(!listItems.get(i).itemText.trim())return false
+        return true
+    }
+    function changedItems(){itemVersion++}
+    function sameItems(){
+        return JSON.stringify(checklistItems())===JSON.stringify(editing.items.map(i=>({text:i.text,checked:i.checked})))
+    }
+    property bool canSave: editorWritable && (noteKind==="checklist" ? (itemVersion>=0&&checklistValid()) : titleField.text.trim().length>0||bodyField.text.trim().length>0)
+    property bool dirty: editor.visible && (editing ?
+        titleField.text!==editing.title || notePalette.names[colorChoice.currentIndex]!==editing.color ||
+            (noteKind==="checklist" ? (itemVersion>=0&&!sameItems()) : bodyField.text!==editing.body)
+        : titleField.text.length>0 || bodyField.text.length>0 || colorChoice.currentIndex!==0 ||
+            (noteKind==="checklist"&&itemVersion>=0&&checklistItems().some(i=>i.text.length>0||i.checked)))
     property int testStep:0
     property var testNote:null
+    property var testChecklist:null
     function send(r){
         if(!localBridge.request(r)){status="Local operation unavailable or busy.";return false}
         return true
@@ -34,11 +62,26 @@ ApplicationWindow {
         else send({action:"list",view:view})
     }
     function openNote(n){send({action:"show",id:n.id})}
-    function newNote(){
-        editing=null;titleField.text="";bodyField.text="";editor.open();titleField.forceActiveFocus()
+    function newNote(kind){
+        editing=null;noteKind=kind||"text";titleField.text="";bodyField.text=""
+        colorChoice.currentIndex=0;listItems.clear()
+        if(noteKind==="checklist")listItems.append({itemText:"",done:false})
+        changedItems();status="New local "+(noteKind==="checklist"?"checklist":"note")
+        editor.open();titleField.forceActiveFocus()
+    }
+    function loadEditor(n){
+        editing=n;noteKind=n.kind;titleField.text=n.title
+        bodyField.text=n.kind==="text"?n.body:""
+        colorChoice.currentIndex=notePalette.index(n.color)
+        listItems.clear()
+        for(const item of n.items)listItems.append({itemText:item.text,done:item.checked})
+        changedItems();editor.open();titleField.forceActiveFocus()
     }
     function save(){
-        const r={action:editing?"edit":"create",title:titleField.text,body:bodyField.text}
+        if(!canSave)return
+        const r={action:editing?"edit":"create",title:titleField.text,kind:noteKind,
+            body:noteKind==="text"?bodyField.text:"",items:noteKind==="checklist"?checklistItems():[],
+            color:notePalette.names[colorChoice.currentIndex]}
         if(editing){r.id=editing.id;r.revision=editing.revision}
         send(r)
     }
@@ -68,18 +111,45 @@ ApplicationWindow {
                     geometryTimer.start();return
                 }
                 if(testStep===5){if(result.body!=="Coffee and ideas"){Qt.exit(6);return}
-                    editing=result;titleField.text=result.title;bodyField.text=result.body;editor.open();bodyField.text="Updated tea note"
+                    loadEditor(result);bodyField.text="Updated tea note";colorChoice.currentIndex=1
                     if(!dirty){Qt.exit(10);return}
                     testStep=6;win.save();return}
                 if(testStep===6){editor.close();testStep=7;send({action:"search",query:"tea"});return}
-                if(testStep===7){if(result.length!==1||result[0].body!=="Updated tea note"){Qt.exit(7);return}
-                    console.log("Noteflow desktop self-test passed: four persisted notes, pinned/recent masonry at two widths, edit and indexed search.")
-                    Qt.exit(0);return}
+                if(testStep===7){
+                    if(result.length!==1||result[0].body!=="Updated tea note"||result[0].color!=="iris"){Qt.exit(7);return}
+                    newNote("checklist");titleField.text="Synthetic checklist";colorChoice.currentIndex=4
+                    listItems.setProperty(0,"itemText","Purchase beans")
+                    listItems.append({itemText:"Review agenda",done:false});changedItems()
+                    testStep=30;save();return
+                }
+                if(testStep===30){
+                    if(result.kind!=="checklist"||result.color!=="moss"||result.item_count!==2||result.checked_count!==0){Qt.exit(11);return}
+                    testChecklist=result;editor.close();testStep=31;send({action:"show",id:result.id});return
+                }
+                if(testStep===31){
+                    loadEditor(result)
+                    if(dirty||listItems.count!==2){Qt.exit(12);return}
+                    listItems.setProperty(0,"done",true);listItems.move(0,1,1);changedItems()
+                    if(!dirty){Qt.exit(13);return}
+                    testStep=32;save();return
+                }
+                if(testStep===32){
+                    if(result.checked_count!==1||result.items[1].text!=="Purchase beans"||!result.items[1].checked){Qt.exit(14);return}
+                    editor.close();testStep=33;send({action:"search",query:"beans"});return
+                }
+                if(testStep===33){
+                    if(result.length!==1||result[0].id!==testChecklist.id||result[0].color!=="moss"||result[0].checked_count!==1){Qt.exit(15);return}
+                    testStep=34;send({action:"list",view:"active"});return
+                }
+                if(testStep===34){
+                    if(result.length!==5){Qt.exit(16);return}
+                    notes=result;win.width=1080;finalGeometry.start();return
+                }
             }
             if(action==="list"||action==="search"){
                 notes=result;appliedQuery=pendingQuery;status=notes.length===200?"Showing first 200 notes · local only":"Stored locally · "+notes.length+" notes"
             }else if(action==="show"){
-                editing=result;titleField.text=result.title;bodyField.text=result.body;editor.open();titleField.forceActiveFocus()
+                status="Opened locally";loadEditor(result)
             }else{
                 if(editor.visible)editor.close()
                 if(action==="create"){view="active";search.text="";appliedQuery="";notes=[]}
@@ -101,7 +171,16 @@ ApplicationWindow {
             testStep=5;send({action:"show",id:testNote.id})
         }
     }
-    Shortcut{sequence:"Ctrl+N";enabled:!localBridge.busy&&!editor.visible;onActivated:win.newNote()}
+    Timer {
+        id:finalGeometry;interval:300
+        onTriggered:{
+            if(!pinned.geometryValid()||!recent.geometryValid()||recent.notes.length!==4){Qt.exit(17);return}
+            console.log("Noteflow desktop self-test passed: five persisted notes, responsive masonry, note colors, checklist create/reorder/completion and indexed search.")
+            Qt.exit(0)
+        }
+    }
+    Shortcut{sequence:"Ctrl+N";enabled:!localBridge.busy&&!editor.visible;onActivated:win.newNote("text")}
+    Shortcut{sequence:"Ctrl+Shift+N";enabled:!localBridge.busy&&!editor.visible;onActivated:win.newNote("checklist")}
     Shortcut{sequence:"Ctrl+F";enabled:!editor.visible;onActivated:search.forceActiveFocus()}
     ColumnLayout{
         anchors.fill:parent;anchors.margins:24;spacing:16
@@ -113,7 +192,8 @@ ApplicationWindow {
                 Label{text:"Your notes. Only on this device.";font.pixelSize:12;color:soft}
             }
             Item{Layout.fillWidth:true}
-            Button{text:"New note";enabled:!localBridge.busy;onClicked:win.newNote();Accessible.name:"Create a new note"}
+            Button{text:"Checklist";enabled:!localBridge.busy;onClicked:win.newNote("checklist");Accessible.name:"Create a checklist"}
+            Button{text:"New note";enabled:!localBridge.busy;onClicked:win.newNote("text");Accessible.name:"Create a new note"}
         }
         RowLayout{
             Layout.fillWidth:true;spacing:8
@@ -171,21 +251,96 @@ ApplicationWindow {
     Dialog{
         id:editor;modal:true;anchors.centerIn:parent
         width:Math.min(win.width-40,640);height:Math.min(win.height-40,520)
-        title:editing?"Edit note":"New note"
+        title:(editing?"Edit ":"New ")+(noteKind==="checklist"?"checklist":"note")
         closePolicy:Popup.NoAutoClose
         ColumnLayout{
             anchors.fill:parent;spacing:12
-            TextField{id:titleField;Layout.fillWidth:true;placeholderText:"Title";readOnly:localBridge.busy||(editing!==null&&editing.trashed);Accessible.name:"Note title"}
+            TextField{id:titleField;Layout.fillWidth:true;placeholderText:"Title";readOnly:!editorWritable;maximumLength:1024;Accessible.name:"Note title"}
+            RowLayout {
+                Layout.fillWidth:true
+                Label { text:"Note color";color:ink }
+                ComboBox {
+                    id:colorChoice
+                    model:notePalette.labels
+                    enabled:editorWritable
+                    Accessible.name:"Note color"
+                }
+                Rectangle {
+                    width:30;height:30;radius:8
+                    color:notePalette.surfaces[Math.max(0,colorChoice.currentIndex)]
+                    border.color:notePalette.inks[Math.max(0,colorChoice.currentIndex)]
+                }
+                Item{Layout.fillWidth:true}
+            }
             ScrollView{
+                visible:noteKind==="text"
                 Layout.fillWidth:true;Layout.fillHeight:true
-                TextArea{id:bodyField;placeholderText:"Capture a thought…";wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;readOnly:localBridge.busy||(editing!==null&&editing.trashed);Accessible.name:"Note body"}
+                TextArea{id:bodyField;placeholderText:"Capture a thought…";wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;readOnly:!editorWritable;Accessible.name:"Note body"}
+            }
+            ColumnLayout {
+                visible:noteKind==="checklist"
+                Layout.fillWidth:true;Layout.fillHeight:true;spacing:6
+                Label {
+                    text:itemVersion>=0?(checklistItems().filter(i=>i.checked).length+" of "+listItems.count+" complete"):""
+                    color:soft; font.pixelSize:13
+                }
+                ListView {
+                    id:checklistEditor
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    clip:true;spacing:4
+                    model:listItems
+                    boundsBehavior:Flickable.StopAtBounds
+                    ScrollBar.vertical:ScrollBar{}
+                    delegate: RowLayout {
+                        id:itemRow
+                        required property int index
+                        required property string itemText
+                        required property bool done
+                        width:checklistEditor.width-10
+                        spacing:4
+                        CheckBox {
+                            checked:itemRow.done
+                            enabled:editorWritable
+                            Accessible.name:"Item "+(itemRow.index+1)+" completed"
+                            onToggled:{listItems.setProperty(itemRow.index,"done",checked);changedItems()}
+                        }
+                        TextField {
+                            Layout.fillWidth:true
+                            text:itemRow.itemText
+                            placeholderText:"List item"
+                            maximumLength:2048
+                            readOnly:!editorWritable
+                            Accessible.name:"Checklist item "+(itemRow.index+1)
+                            onTextEdited:{listItems.setProperty(itemRow.index,"itemText",text);changedItems()}
+                        }
+                        Button {
+                            text:"↑";enabled:editorWritable&&itemRow.index>0
+                            Accessible.name:"Move item "+(itemRow.index+1)+" up"
+                            onClicked:{listItems.move(itemRow.index,itemRow.index-1,1);changedItems()}
+                        }
+                        Button {
+                            text:"↓";enabled:editorWritable&&itemRow.index<listItems.count-1
+                            Accessible.name:"Move item "+(itemRow.index+1)+" down"
+                            onClicked:{listItems.move(itemRow.index,itemRow.index+1,1);changedItems()}
+                        }
+                        Button {
+                            text:"×";enabled:editorWritable
+                            Accessible.name:"Remove item "+(itemRow.index+1)
+                            onClicked:{listItems.remove(itemRow.index);changedItems()}
+                        }
+                    }
+                }
+                Button {
+                    text:"+ Add item";enabled:editorWritable&&listItems.count<100
+                    onClicked:{listItems.append({itemText:"",done:false});changedItems();checklistEditor.positionViewAtEnd()}
+                }
             }
             Label{Layout.fillWidth:true;text:localBridge.busy?"Working locally…":dirty?status+" · Unsaved changes":status;color:soft;wrapMode:Text.Wrap;font.pixelSize:12}
             RowLayout{
                 Layout.fillWidth:true
                 Button{text:"Discard / close";enabled:!localBridge.busy;onClicked:editor.close()}
                 Item{Layout.fillWidth:true}
-                Button{text:"Save";visible:!editing||!editing.trashed;enabled:!localBridge.busy&&(titleField.text.trim().length>0||bodyField.text.trim().length>0);onClicked:win.save()}
+                Button{text:"Save";visible:!editing||!editing.trashed;enabled:canSave;onClicked:win.save()}
             }
             RowLayout{
                 visible:editing!==null;Layout.fillWidth:true

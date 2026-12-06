@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
-use noteflow::{MAX_BODY, Result, Store, default_directory};
+use noteflow::{
+    ChecklistItem, Content, MAX_BODY, NoteColor, NoteKind, Result, Store, default_directory,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  search PHRASE\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -19,6 +21,16 @@ fn body() -> Result<String> {
         return Err("body exceeds byte limit".into());
     }
     Ok(s)
+}
+fn checklist_content(title: &str) -> Result<Content> {
+    let items = serde_json::from_str::<Vec<ChecklistItem>>(&body()?)
+        .map_err(|_| "invalid checklist JSON")?;
+    Ok(Content {
+        title: title.into(),
+        kind: NoteKind::Checklist,
+        items,
+        ..Content::default()
+    })
 }
 fn number(s: &str) -> Result<i64> {
     let n = s.parse::<i64>()?;
@@ -41,13 +53,27 @@ enum Request {
     },
     Create {
         title: String,
+        #[serde(default)]
         body: String,
+        #[serde(default)]
+        kind: NoteKind,
+        #[serde(default)]
+        items: Vec<ChecklistItem>,
+        #[serde(default)]
+        color: Option<NoteColor>,
     },
     Edit {
         id: i64,
         revision: i64,
         title: String,
+        #[serde(default)]
         body: String,
+        #[serde(default)]
+        kind: NoteKind,
+        #[serde(default)]
+        items: Vec<ChecklistItem>,
+        #[serde(default)]
+        color: Option<NoteColor>,
     },
     State {
         id: i64,
@@ -68,13 +94,38 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
         Request::List { view } => output(&store.summaries(&view)?),
         Request::Search { query } => output(&store.search_summaries(&query)?),
         Request::Show { id } => output(&store.get(id)?.ok_or("note not found")?),
-        Request::Create { title, body } => output(&store.create(&title, &body)?),
+        Request::Create {
+            title,
+            body,
+            kind,
+            items,
+            color,
+        } => output(&store.create_content(&Content {
+            title,
+            body,
+            kind,
+            items,
+            color,
+        })?),
         Request::Edit {
             id,
             revision,
             title,
             body,
-        } => output(&store.update(id, revision, &title, &body)?),
+            kind,
+            items,
+            color,
+        } => output(&store.update_content(
+            id,
+            revision,
+            &Content {
+                title,
+                body,
+                kind,
+                items,
+                color,
+            },
+        )?),
         Request::State {
             id,
             revision,
@@ -113,6 +164,9 @@ fn run() -> Result<()> {
         ["note", "create", _]
         | ["note", "edit", _, _, _]
         | ["note", "show", _]
+        | ["note", "color", _, _, _]
+        | ["checklist", "create", _]
+        | ["checklist", "edit", _, _, _]
         | ["note", "list"]
         | ["note", "list", "active" | "archive" | "trash"]
         | [
@@ -133,6 +187,13 @@ fn run() -> Result<()> {
         ["note", "create", title] => output(&s.create(title, &body()?)?),
         ["note", "edit", id, rev, title] => {
             output(&s.update(number(id)?, number(rev)?, title, &body()?)?)
+        }
+        ["note", "color", id, rev, color] => {
+            output(&s.color(number(id)?, number(rev)?, &color.parse()?)?)
+        }
+        ["checklist", "create", title] => output(&s.create_content(&checklist_content(title)?)?),
+        ["checklist", "edit", id, rev, title] => {
+            output(&s.update_content(number(id)?, number(rev)?, &checklist_content(title)?)?)
         }
         ["note", "show", id] => output(&s.get(number(id)?)?.ok_or("note not found")?),
         ["note", "list"] => output(&s.list("active")?),

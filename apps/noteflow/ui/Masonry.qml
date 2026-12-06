@@ -3,6 +3,7 @@ import QtQuick.Controls
 
 Item {
     id: root
+    NotePalette { id: noteColors }
     property var notes: []
     property bool uniformList: false
     property int gap: 12
@@ -40,7 +41,7 @@ Item {
         if(cards.count!==notes.length)return false
         for(let i=0;i<cards.count;i++){
             const a=cards.itemAt(i)
-            if(!a||a.x<0||a.y<0||a.x+a.width>width+0.1)return false
+            if(!a||a.x<0||a.y<0||a.x+a.width>width+0.1||a.height<=0||!Qt.colorEqual(a.background.color,noteColors.surface(a.modelData.color)))return false
             for(let j=i+1;j<cards.count;j++){
                 const b=cards.itemAt(j)
                 if(a.x<b.x+b.width-0.1 && b.x<a.x+a.width-0.1 && a.y<b.y+b.height-0.1 && b.y<a.y+a.height-0.1)return false
@@ -63,11 +64,12 @@ Item {
             height:implicitHeight
             onImplicitHeightChanged:root.schedule()
             Accessible.name:modelData.title||"Untitled note"
-            Accessible.description:modelData.body
+            Accessible.description:(modelData.kind==="checklist" ? modelData.checked_count+" of "+modelData.item_count+" completed. " : "")+modelData.body
+            property color noteInk:noteColors.ink(modelData.color)
             onClicked:root.opened(modelData)
             background:Rectangle{
                 radius:12
-                color:root.surface
+                color:noteColors.surface(tile.modelData.color)
                 border.width:tile.activeFocus?2:1
                 border.color:tile.activeFocus?root.foreground:root.outline
             }
@@ -79,7 +81,7 @@ Item {
                     width:parent.width
                     visible:text.length>0
                     text:tile.modelData.title
-                    color:root.foreground
+                    color:tile.noteInk
                     font.pixelSize:16
                     font.weight:Font.DemiBold
                     textFormat:Text.PlainText
@@ -89,19 +91,57 @@ Item {
                 }
                 Text{
                     width:parent.width
-                    visible:text.length>0
+                    visible:tile.modelData.kind!=="checklist"&&text.length>0
                     text:tile.modelData.body
-                    color:root.foreground
+                    color:tile.noteInk
                     textFormat:Text.PlainText
                     font.pixelSize:14
                     wrapMode:Text.Wrap
                     maximumLineCount:9
                     elide:Text.ElideRight
                 }
+                Column {
+                    width:parent.width
+                    spacing:6
+                    visible:tile.modelData.kind==="checklist"
+                    Repeater {
+                        model:tile.modelData.kind==="checklist"?tile.modelData.items:[]
+                        delegate: Row {
+                            required property var modelData
+                            width:parent.width
+                            spacing:8
+                            Rectangle {
+                                width:16;height:16;radius:4
+                                color:parent.modelData.checked?tile.noteInk:"transparent"
+                                border.color:tile.noteInk
+                                Text {
+                                    anchors.centerIn:parent
+                                    visible:parent.parent.modelData.checked
+                                    text:"✓";color:noteColors.surface(tile.modelData.color);font.pixelSize:12
+                                }
+                            }
+                            Text {
+                                width:Math.max(1,parent.width-24)
+                                text:parent.modelData.text
+                                textFormat:Text.PlainText
+                                color:tile.noteInk
+                                font.pixelSize:14
+                                font.strikeout:parent.modelData.checked
+                                wrapMode:Text.Wrap
+                                maximumLineCount:2
+                                elide:Text.ElideRight
+                            }
+                        }
+                    }
+                }
                 Text{
-                    text:tile.modelData.pinned?"Pinned  ·  Open note":"Open note"
+                    width:parent.width
+                    text:(tile.modelData.pinned?"Pinned  ·  ":"")+
+                         (tile.modelData.kind==="checklist"?tile.modelData.checked_count+" / "+tile.modelData.item_count+" complete":"Open note")
                     font.pixelSize:12
-                    color:root.subtle
+                    color:tile.noteInk
+                    textFormat:Text.PlainText
+                    wrapMode:Text.Wrap
                 }
             }
             leftPadding:16;rightPadding:16;topPadding:16;bottomPadding:16
