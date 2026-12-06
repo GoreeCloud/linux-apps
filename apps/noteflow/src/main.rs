@@ -6,7 +6,7 @@ use noteflow::{
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  collection list\n  collection show ID\n  collection create NAME (filter JSON from stdin)\n  collection update ID REVISION NAME (filter JSON from stdin)\n  collection remove ID REVISION (definition only)\n  collection page ID (JSON after/limit from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  label tree (JSON parent/after/limit from stdin)\n  label preview (JSON source/destination from stdin)\n  label apply GENERATION (same JSON from stdin; null destination removes associations)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  collection list\n  collection show ID\n  collection create NAME (filter JSON from stdin)\n  collection update ID REVISION NAME (filter JSON from stdin)\n  collection remove ID REVISION (definition only)\n  collection page ID (JSON after/limit from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -43,6 +43,16 @@ fn number(s: &str) -> Result<i64> {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    LabelTree {
+        request: noteflow::LabelTreeRequest,
+    },
+    LabelPreview {
+        change: noteflow::LabelChange,
+    },
+    LabelApply {
+        change: noteflow::LabelChange,
+        generation: i64,
+    },
     Collections,
     CollectionCreate {
         name: String,
@@ -137,6 +147,11 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| "invalid local request")?;
     let store = Store::open(&dir)?;
     match request {
+        Request::LabelTree { request } => output(&store.label_tree(&request)?),
+        Request::LabelPreview { change } => output(&store.preview_label_change(&change)?),
+        Request::LabelApply { change, generation } => {
+            output(&store.apply_label_change(&change, generation)?)
+        }
         Request::Collections => output(&store.saved_searches()?),
         Request::CollectionCreate { name, filter } => output(&store.save_search(&name, &filter)?),
         Request::CollectionUpdate {
@@ -264,6 +279,8 @@ fn run() -> Result<()> {
         ]
         | ["search", _]
         | ["label", "list"]
+        | ["label", "tree" | "preview"]
+        | ["label", "apply", _]
         | ["label", "set", _, _]
         | ["filter"]
         | ["page"]
@@ -299,6 +316,24 @@ fn run() -> Result<()> {
         ["note", action, id, rev] => output(&s.state(number(id)?, number(rev)?, action)?),
         ["search", q] => output(&s.search(q)?),
         ["label", "list"] => output(&s.labels()?),
+        ["label", "tree"] => {
+            let r: noteflow::LabelTreeRequest =
+                serde_json::from_str(&body()?).map_err(|_| "invalid tree request")?;
+            output(&s.label_tree(&r)?)
+        }
+        ["label", "preview"] => {
+            let r: noteflow::LabelChange =
+                serde_json::from_str(&body()?).map_err(|_| "invalid label change")?;
+            output(&s.preview_label_change(&r)?)
+        }
+        ["label", "apply", generation] => {
+            let r: noteflow::LabelChange =
+                serde_json::from_str(&body()?).map_err(|_| "invalid label change")?;
+            let generation: i64 = generation
+                .parse()
+                .map_err(|_| "invalid catalog generation")?;
+            output(&s.apply_label_change(&r, generation)?)
+        }
         ["label", "set", id, revision] => {
             let labels: Vec<String> =
                 serde_json::from_str(&body()?).map_err(|_| "invalid label JSON")?;
