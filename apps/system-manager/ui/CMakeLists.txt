@@ -22,5 +22,14 @@ qt_add_resources(goreecloud-system-manager "official_brand" PREFIX "/brand" FILE
 qt_add_resources(goreecloud-system-manager "system_manager_ui"
   PREFIX "/" FILES Main.qml)
 target_link_libraries(goreecloud-system-manager PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
-add_custom_command(TARGET goreecloud-system-manager POST_BUILD
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${GC_SYSTEM_CLI}" "$<TARGET_FILE_DIR:goreecloud-system-manager>/gc-system")
+# A Rust-only rebuild need not relink the Qt executable. Refresh the
+# adjacent payload on every requested GUI build, including explicit target
+# builds, and let copy_if_different compare bytes rather than timestamps.
+# CMP0112 (NEW with the minimum CMake version above) prevents a reverse
+# target dependency from TARGET_FILE_DIR.
+add_custom_target(gc-system-adjacent
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:goreecloud-system-manager>"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${GC_SYSTEM_CLI}" "$<TARGET_FILE_DIR:goreecloud-system-manager>/gc-system"
+  COMMENT "Synchronizing the reviewed adjacent Rust CLI"
+  VERBATIM)
+add_dependencies(goreecloud-system-manager gc-system-adjacent)

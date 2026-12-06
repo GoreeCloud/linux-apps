@@ -1,12 +1,12 @@
 # GoreeCloud System Manager
 
-0.1.0-dev.1 native Linux development preview. Qt Quick 6.12.0 desktop, Rust CLI, read-only observations and guarded same-user process-control candidate.
+0.1.0-dev.1 native Linux development preview. Qt Quick 6.12.0 desktop, Rust CLI, read-only observations and explicitly confirmed same-user process pause, resume and termination.
 
 Build with existing Rust 1.85+ on Linux: `cargo test --locked --offline`, `cargo build --locked --offline` from this component. Run `target/debug/gc-system --help`, `target/debug/gc-system status --json`, `target/debug/gc-system cpu status`, or `target/debug/gc-system memory status`.
 
-CPU is a 250 ms aggregate procfs delta, excluding idle and iowait; guest counters are not added twice. Memory uses MemAvailable, not free alone; units are bytes in JSON and MiB in text. Uptime truncates fractional seconds. Scope is the visible Linux procfs, not cgroup-adjusted capacity. Unavailable or unrequested metrics are null; a missing requested metric exits 1, invalid command exits 2. No telemetry transmission, history, host identifiers, process arguments, privileged operations, external crate dependencies or installation.
+CPU is a 250 ms aggregate procfs delta, excluding idle and iowait; guest counters are not added twice. Memory uses MemAvailable, not free alone; units are bytes in JSON and MiB in text. Uptime truncates fractional seconds. Scope is the visible Linux procfs, not cgroup-adjusted capacity. Unavailable or unrequested metrics are null; a missing requested metric exits 1, invalid command exits 2. The initial aggregate telemetry surface has no telemetry transmission, persisted history, host identifiers, process arguments or privileged operations.
 
-Planned: approved Qt Quick 6.12.0 and verified GC UI integration, typed native bridge, per-core/task views, storage, safer cleaning, packaging and MIPS qualification. No API/MCP, cleanup or management action is available yet. No release or Stable claim. Root MIT license covers original code.
+Implemented: native Qt Quick 6.12.0, typed bridge, per-core/task views, storage and preview-only cleaning, owner-local preview packaging and scoped process controls. Full MIPS integration, API/MCP, cleanup execution and privileged administration remain open. No release or Stable claim. Root MIT license covers original code.
 
 ## Extended observation candidate
 
@@ -14,7 +14,7 @@ Planned: approved Qt Quick 6.12.0 and verified GC UI integration, typed native b
 
 ## Native desktop candidate
 
-Qt Quick 6.12.0 exact baseline; Qt C++ asynchronous bridge invokes only the adjacent reviewed gc-system executable with fixed typed argument vectors (no shell). QML uses source-derived candidate tokens from gc-ui and plain-text rows. From this component, build Rust first with `cargo build --release --locked --offline`, then configure `cmake -S ui -B build-ui -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.0/gcc_64 -DGC_SYSTEM_CLI="$PWD/target/release/gc-system"`, then `cmake --build build-ui --parallel 2`. Run `build-ui/goreecloud-system-manager` as an ordinary user. Native candidate not yet accepted, packaged or installed. Qt LGPL/GPL/commercial distribution obligations require review; no Qt SDK bundled here. No production integration or elevated operations.
+Qt Quick 6.12.0 exact baseline; Qt C++ asynchronous bridge invokes only the adjacent reviewed gc-system executable with fixed typed argument vectors (no shell). QML uses source-derived candidate tokens from gc-ui and plain-text rows. From this component, build Rust first with `cargo build --release --locked --offline`, then configure `cmake -S ui -B build-ui -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.0/gcc_64 -DGC_SYSTEM_CLI="$PWD/target/release/gc-system" -DGC_SYSTEM_ICON=/absolute/path/approved/pulse-frame.svg`, then `cmake --build build-ui --parallel 2`. Run `build-ui/goreecloud-system-manager` as an ordinary user. Owner-local preview installed and qualified; physical acceptance and signed portable distribution remain open. Qt LGPL/GPL/commercial distribution obligations require review; no Qt SDK bundled here. No production integration or elevated operations.
 
 ## Storage analysis and desktop interaction candidate
 
@@ -83,3 +83,7 @@ Process Inspector offers pause (SIGSTOP), resume (SIGCONT) and separately confir
 ### Graceful termination
 
 Inspection adds nullable `terminate_token` only for eligible running/sleeping application processes. Stopped processes must be separately resumed first. Use `gc-system process control terminate PID START_TICKS TERMINATE_TOKEN --confirm-terminate --json` only after reviewing target and possible unsaved-work loss; ordinary --confirm and pause/resume tokens cannot authorize termination. The GUI requires a separate loss-risk acknowledgement. SIGTERM is a request, not guaranteed graceful shutdown; the same pinned pidfd is polled for exit for up to 500 ms. `state_observed` means exit observed for terminate, otherwise the requested state was observed. No automatic escalation, no SIGKILL, no group signals or undo. Protected/unknown scope, identity and caller restrictions remain. The policy is not proof of application criticality; use only a recognized workload. Tests use a disposable child; no real user application is terminated during qualification.
+
+## Incremental native build integrity
+
+The GUI target now depends on an always-run adjacent CLI synchronization target using CMake's byte-comparing copy_if_different. Rebuild Rust first; building the GUI target refreshes the exact supplied GC_SYSTEM_CLI even when no C++ or QML changes require relinking. Use an isolated trusted build directory and a separate reviewed CLI input, not the installed payload. Verify the two files with cmp before staging. The native CI regression uses a disposable input copy and tests CLI-only byte changes with preserved timestamp, a missing adjacent copy, and restoration of the original bytes before executing the GUI. No modified fixture executable is run.
