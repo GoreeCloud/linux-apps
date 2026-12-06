@@ -192,7 +192,7 @@ fn schema_one_migrates_without_losing_notes_or_fts() {
     let version: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     drop(c);
     assert_eq!(f.store().get(1).unwrap(), Some(n));
 }
@@ -1379,4 +1379,423 @@ fn cli_collection_page_and_definition_only_removal() {
     );
     assert!(s.saved_searches().unwrap().is_empty());
     assert_eq!(s.list("active").unwrap().len(), 3);
+}
+
+fn label_change(source: &str, destination: Option<&str>) -> noteflow::LabelChange {
+    noteflow::LabelChange {
+        source: source.into(),
+        destination: destination.map(str::to_owned),
+    }
+}
+#[test]
+fn label_tree_counts_distinct_notes_and_paginates_branches() {
+    use noteflow::{Content, LabelTreeRequest};
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s
+        .create_content(&Content {
+            title: "A".into(),
+            body: "A body".into(),
+            labels: Some(paths(&[
+                "Work",
+                "Work/Projects",
+                "Work/Projects/Alpha",
+                "Work/Other",
+            ])),
+            ..Default::default()
+        })
+        .unwrap();
+    let m = s
+        .create_content(&Content {
+            title: "B".into(),
+            body: "B body".into(),
+            labels: Some(paths(&["Work/Projects", "Personal", "Workplace"])),
+            ..Default::default()
+        })
+        .unwrap();
+    s.state(m.id, m.revision, "trash").unwrap();
+    let mut r = LabelTreeRequest {
+        parent: None,
+        after: None,
+        limit: 2,
+    };
+    let a = s.label_tree(&r).unwrap();
+    assert_eq!(
+        a.nodes.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(),
+        ["Personal", "Work"]
+    );
+    let work = &a.nodes[1];
+    assert_eq!(
+        (work.note_count, work.direct_count, work.has_children),
+        (2, 1, true)
+    );
+    r.after = a.next;
+    let b = s.label_tree(&r).unwrap();
+    assert_eq!(b.nodes[0].path, "Workplace");
+    assert!(b.next.is_none());
+    r.parent = Some("Work".into());
+    r.after = None;
+    let children = s.label_tree(&r).unwrap();
+    assert_eq!(
+        children
+            .nodes
+            .iter()
+            .map(|x| x.path.as_str())
+            .collect::<Vec<_>>(),
+        ["Work/Other", "Work/Projects"]
+    );
+    assert_eq!(
+        (
+            children.nodes[1].note_count,
+            children.nodes[1].direct_count,
+            children.nodes[1].has_children
+        ),
+        (2, 2, true)
+    );
+    r.after = Some("Workplace".into());
+    assert!(s.label_tree(&r).is_err());
+    r.after = None;
+    r.limit = 101;
+    assert!(s.label_tree(&r).is_err());
+    assert_eq!(s.get(n.id).unwrap().unwrap(), n);
+}
+#[test]
+fn subtree_rename_preserves_content_rewrites_collections_and_invalidates_stale_edit() {
+    use noteflow::{Content, NoteColor};
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let n = a
+        .create_content(&Content {
+            title: "A".into(),
+            body: "Coffee plans".into(),
+            labels: Some(paths(&["Work", "Work/Projects", "Workplace"])),
+            color: Some(NoteColor::Iris),
+            ..Default::default()
+        })
+        .unwrap();
+    let m = a
+        .create_content(&Content {
+            title: "B".into(),
+            body: "Other".into(),
+            labels: Some(paths(&["Work/Projects/Alpha"])),
+            ..Default::default()
+        })
+        .unwrap();
+    let m = a.state(m.id, m.revision, "trash").unwrap();
+    let mut q = filter("active");
+    q.label = Some("Work/Projects".into());
+    let saved = a.save_search("Projects", &q).unwrap();
+    let change = label_change("Work", Some("Studio"));
+    let impact = a.preview_label_change(&change).unwrap();
+    assert_eq!(
+        (
+            impact.label_count,
+            impact.note_count,
+            impact.collection_count
+        ),
+        (3, 2, 1)
+    );
+    assert!(!impact.draft_blocked);
+    a.apply_label_change(&change, impact.generation).unwrap();
+    let new = a.get(n.id).unwrap().unwrap();
+    assert_eq!(
+        new.labels,
+        paths(&["Studio", "Studio/Projects", "Workplace"])
+    );
+    assert_eq!(new.revision, n.revision + 1);
+    assert_eq!(new.body, n.body);
+    assert_eq!(new.color, n.color);
+    assert!(b.update(n.id, n.revision, "Stale", "old").is_err());
+    let other = a.get(m.id).unwrap().unwrap();
+    assert!(other.trashed);
+    assert_eq!(other.labels, paths(&["Studio/Projects/Alpha"]));
+    assert_eq!(other.revision, m.revision + 1);
+    let collection = a.saved_search(saved.id).unwrap();
+    assert_eq!(collection.revision, saved.revision + 1);
+    assert_eq!(collection.filter.label.as_deref(), Some("Studio/Projects"));
+    assert_eq!(
+        a.filtered(&collection.filter, false).unwrap(),
+        vec![a.get(n.id).unwrap().unwrap()]
+    );
+    assert_eq!(a.search("coffee").unwrap(), vec![new]);
+    assert!(
+        b.update_search(saved.id, saved.revision, "Stale", &q)
+            .is_err()
+    );
+    assert!(a.apply_label_change(&change, impact.generation).is_err());
+}
+#[test]
+fn label_removal_blocks_dependencies_and_preserves_archived_trashed_notes() {
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s.create("A", "Keep this body").unwrap();
+    let n = s
+        .set_labels(n.id, n.revision, &paths(&["Work/Projects", "Ideas"]))
+        .unwrap();
+    let n = s.state(n.id, n.revision, "archive").unwrap();
+    let m = s.create("B", "Keep trash content").unwrap();
+    let m = s.set_labels(m.id, m.revision, &paths(&["Work"])).unwrap();
+    let m = s.state(m.id, m.revision, "trash").unwrap();
+    let mut q = filter("archive");
+    q.label = Some("Work/Projects".into());
+    let saved = s.save_search("Projects", &q).unwrap();
+    let change = label_change("Work", None);
+    let impact = s.preview_label_change(&change).unwrap();
+    assert_eq!((impact.note_count, impact.collection_count), (2, 1));
+    assert!(s.apply_label_change(&change, impact.generation).is_err());
+    assert_eq!(s.get(n.id).unwrap().unwrap(), n);
+    assert_eq!(s.get(m.id).unwrap().unwrap(), m);
+    s.remove_search(saved.id, saved.revision).unwrap();
+    assert!(s.apply_label_change(&change, impact.generation).is_err());
+    let impact = s.preview_label_change(&change).unwrap();
+    s.apply_label_change(&change, impact.generation).unwrap();
+    let a = s.get(n.id).unwrap().unwrap();
+    assert!(a.archived);
+    assert_eq!(a.body, n.body);
+    assert_eq!(a.labels, paths(&["Ideas"]));
+    assert_eq!(a.revision, n.revision + 1);
+    let b = s.get(m.id).unwrap().unwrap();
+    assert!(b.trashed);
+    assert_eq!(b.body, m.body);
+    assert!(b.labels.is_empty());
+    assert_eq!(b.revision, m.revision + 1);
+}
+#[test]
+fn global_label_change_rejects_stale_preview_drafts_and_invalid_destinations() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let n = a.create("A", "Body").unwrap();
+    let n = a
+        .set_labels(
+            n.id,
+            n.revision,
+            &paths(&["Work/Projects/Alpha", "Existing/Child"]),
+        )
+        .unwrap();
+    for dest in [
+        "Work",
+        "Work/Projects",
+        "Existing",
+        "Other/a/b",
+        "Bad//Path",
+    ] {
+        assert!(
+            a.preview_label_change(&label_change("Work", Some(dest)))
+                .is_err(),
+            "{dest}"
+        );
+    }
+    let change = label_change("Work", Some("Studio"));
+    let impact = a.preview_label_change(&change).unwrap();
+    let m = b.create("B", "Other").unwrap();
+    b.set_labels(m.id, m.revision, &paths(&["Work/Other"]))
+        .unwrap();
+    assert!(a.apply_label_change(&change, impact.generation).is_err());
+    let impact = a.preview_label_change(&change).unwrap();
+    let draft = text_draft("Draft", "Unpublished", None);
+    b.checkpoint(b.draft().unwrap().generation, &draft).unwrap();
+    assert!(a.apply_label_change(&change, impact.generation).is_err());
+    let blocked = a.preview_label_change(&change).unwrap();
+    assert!(blocked.draft_blocked);
+    assert!(a.apply_label_change(&change, blocked.generation).is_err());
+    assert_eq!(a.draft().unwrap().draft, Some(draft));
+    assert_eq!(a.get(n.id).unwrap().unwrap(), n);
+    b.discard_draft(b.draft().unwrap().generation).unwrap();
+    let fresh = a.preview_label_change(&change).unwrap();
+    assert!(!fresh.draft_blocked);
+    assert_eq!(fresh.note_count, 2);
+    a.apply_label_change(&change, fresh.generation).unwrap();
+}
+#[test]
+fn schema_five_migration_preserves_saved_filter_and_catalog_generation() {
+    let f = Fixture::new();
+    fs::DirBuilder::new().mode(0o700).create(&f.0).unwrap();
+    let db = f.0.join("noteflow.db");
+    let _file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&db)
+        .unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/003.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/004.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/005.sql"))
+        .unwrap();
+    c.execute(
+        "INSERT INTO notes(title,body,revision) VALUES('Original','Keep content',7)",
+        [],
+    )
+    .unwrap();
+    c.execute("INSERT INTO labels(path) VALUES('Work/Projects')", [])
+        .unwrap();
+    c.execute("INSERT INTO note_labels VALUES(1,1)", [])
+        .unwrap();
+    c.execute(
+        "INSERT INTO saved_searches(name,revision,filter_json) VALUES('Work',4,?1)",
+        [r#"{"view":"active","label":"Work"}"#],
+    )
+    .unwrap();
+    c.execute("UPDATE editor_draft SET generation=5,payload=?1 WHERE slot=1",[r#"{"target":{"id":1,"revision":7},"content":{"title":"Draft","body":"Unpublished","kind":"text","items":[],"color":"neutral","labels":["Work/Projects"]}}"#]).unwrap();
+    c.pragma_update(None, "application_id", 0x4e46574c).unwrap();
+    c.pragma_update(None, "user_version", 5).unwrap();
+    drop(c);
+    let s = f.store();
+    let n = s.get(1).unwrap().unwrap();
+    assert_eq!(n.revision, 7);
+    assert_eq!(n.labels, paths(&["Work/Projects"]));
+    assert_eq!(n.body, "Keep content");
+    assert_eq!(s.saved_search(1).unwrap().revision, 4);
+    assert_eq!(s.draft().unwrap().generation, 5);
+    let impact = s
+        .preview_label_change(&label_change("Work", Some("Studio")))
+        .unwrap();
+    assert_eq!(impact.generation, 0);
+    assert!(impact.draft_blocked);
+    assert_eq!(s.search("content").unwrap()[0], n);
+    s.discard_draft(5).unwrap();
+    assert_eq!(
+        s.preview_label_change(&label_change("Work", Some("Studio")))
+            .unwrap()
+            .generation,
+        1
+    );
+}
+#[test]
+fn cli_label_tree_preview_apply_roundtrip() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s.create("A", "Coffee").unwrap();
+    let n = s
+        .set_labels(n.id, n.revision, &paths(&["Work/Projects"]))
+        .unwrap();
+    let run = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let r = run(&["label", "tree"], r#"{"limit":48}"#);
+    assert!(r.status.success());
+    let tree: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(tree["nodes"][0]["path"], "Work");
+    let change = r#"{"source":"Work","destination":"Studio"}"#;
+    let r = run(&["label", "preview"], change);
+    assert!(r.status.success());
+    let impact: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let generation = impact["generation"].as_i64().unwrap().to_string();
+    assert!(
+        run(&["label", "apply", &generation], change)
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["label", "apply", &generation], change)
+            .status
+            .success()
+    );
+    let actual = s.get(n.id).unwrap().unwrap();
+    assert_eq!(actual.labels, paths(&["Studio/Projects"]));
+    assert_eq!(actual.body, n.body);
+}
+
+#[test]
+fn global_label_change_invalidates_precheckpoint_editor_and_keeps_recovery_empty() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let n = a.create("A", "Body").unwrap();
+    a.set_labels(n.id, n.revision, &paths(&["Work"])).unwrap();
+    let stale_generation = b.draft().unwrap().generation;
+    let change = label_change("Work", Some("Studio"));
+    let impact = a.preview_label_change(&change).unwrap();
+    let applied = a.apply_label_change(&change, impact.generation).unwrap();
+    assert_eq!(applied.draft_generation, stale_generation + 1);
+    let d = text_draft("New", "Memory only", None);
+    assert!(b.checkpoint(stale_generation, &d).is_err());
+    assert!(b.commit_draft(stale_generation, &d, false).is_err());
+    assert!(b.draft().unwrap().draft.is_none());
+    assert!(a.checkpoint(applied.draft_generation, &d).is_ok());
+}
+#[test]
+fn tree_reaches_beyond_legacy_catalog_limit() {
+    use noteflow::LabelTreeRequest;
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s.create("Synthetic", "Body").unwrap();
+    // The tree's root has 205 branches assigned to distinct synthetic notes.
+    let mut c = rusqlite::Connection::open(f.0.join("noteflow.db")).unwrap();
+    c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
+        .unwrap();
+    let tx = c.transaction().unwrap();
+    for i in 0..205_i64 {
+        let id = n.id + i;
+        if i > 0 {
+            tx.execute(
+                "INSERT INTO notes(id,title,body) VALUES(?1,'Synthetic','Body')",
+                [id],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO labels(path) VALUES(?1)",
+            [format!("Branch {i:03}/Child")],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO note_labels SELECT ?1,id FROM labels WHERE path=?2",
+            rusqlite::params![id, format!("Branch {i:03}/Child")],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(c);
+    assert_eq!(s.labels().unwrap().len(), 200);
+    let mut r = LabelTreeRequest {
+        parent: None,
+        after: None,
+        limit: 48,
+    };
+    let mut paths = Vec::new();
+    loop {
+        let result = s.label_tree(&r).unwrap();
+        paths.extend(result.nodes.into_iter().map(|n| {
+            assert!(n.has_children);
+            assert_eq!(n.note_count, 1);
+            n.path
+        }));
+        if result.next.is_none() {
+            break;
+        }
+        r.after = result.next;
+        assert!(paths.len() <= 205);
+    }
+    assert_eq!(
+        paths,
+        (0..205)
+            .map(|i| format!("Branch {i:03}"))
+            .collect::<Vec<_>>()
+    );
 }

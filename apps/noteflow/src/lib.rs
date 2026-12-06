@@ -342,7 +342,7 @@ impl Store {
             tx.execute_batch(include_str!("../migrations/001.sql"))?;
             tx.pragma_update(None, "application_id", APP_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=5).contains(&version) || id != APP_ID {
+        } else if !(1..=6).contains(&version) || id != APP_ID {
             return Err(invalid("unsupported or unrecognized database"));
         }
         if version < 2 {
@@ -360,6 +360,10 @@ impl Store {
         if version < 5 {
             tx.execute_batch(include_str!("../migrations/005.sql"))?;
             tx.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            tx.execute_batch(include_str!("../migrations/006.sql"))?;
+            tx.pragma_update(None, "user_version", 6)?;
         }
         tx.commit()?;
         Ok(Self(c))
@@ -547,6 +551,131 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn label_tree(&self, request: &LabelTreeRequest) -> Result<LabelTreePage> {
+        let parent = request
+            .parent
+            .as_deref()
+            .map(normalize_label)
+            .transpose()?
+            .unwrap_or_default();
+        if !(1..=100).contains(&request.limit) {
+            return Err(invalid("label tree limit must be 1–100"));
+        }
+        let after = request.after.as_deref().map(normalize_label).transpose()?;
+        if let Some(path) = &after {
+            let rest = if parent.is_empty() {
+                Some(path.as_str())
+            } else {
+                path.strip_prefix(&format!("{parent}/"))
+            };
+            if rest.is_none_or(|r| r.is_empty() || r.contains('/')) {
+                return Err(invalid("invalid label tree cursor"));
+            }
+        }
+        let mut stmt=self.0.prepare("WITH tails AS (
+            SELECT l.path,nl.note_id,CASE WHEN ?1='' THEN l.path ELSE substr(l.path,length(?1)+2) END AS tail
+            FROM labels l JOIN note_labels nl ON nl.label_id=l.id
+            WHERE ?1='' OR substr(l.path,1,length(?1)+1)=?1||'/'
+        ), branches AS (
+            SELECT path,note_id,CASE WHEN instr(tail,'/')=0 THEN tail ELSE substr(tail,1,instr(tail,'/')-1) END AS segment,
+              instr(tail,'/')>0 AS child
+            FROM tails
+        ), nodes AS (
+            SELECT CASE WHEN ?1='' THEN segment ELSE ?1||'/'||segment END AS node,
+              count(DISTINCT note_id) AS total, count(DISTINCT CASE WHEN child=0 THEN note_id END) AS direct,
+              max(child) AS has_children FROM branches GROUP BY segment
+        ) SELECT node,total,direct,has_children FROM nodes WHERE ?2 IS NULL OR node>?2 ORDER BY node LIMIT ?3")?;
+        let mut nodes = stmt
+            .query_map(params![parent, after, request.limit + 1], |r| {
+                Ok(LabelNode {
+                    path: r.get(0)?,
+                    note_count: r.get(1)?,
+                    direct_count: r.get(2)?,
+                    has_children: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let next = if nodes.len() > request.limit as usize {
+            nodes.pop();
+            nodes.last().map(|n| n.path.clone())
+        } else {
+            None
+        };
+        Ok(LabelTreePage {
+            parent: if parent.is_empty() {
+                None
+            } else {
+                Some(parent)
+            },
+            nodes,
+            next,
+        })
+    }
+    pub fn preview_label_change(&self, change: &LabelChange) -> Result<LabelChangePreview> {
+        let tx = self.0.unchecked_transaction()?;
+        let plan = label_plan(&tx, change)?;
+        tx.commit()?;
+        Ok(plan.preview)
+    }
+    pub fn apply_label_change(
+        &self,
+        change: &LabelChange,
+        expected_generation: i64,
+    ) -> Result<LabelChangePreview> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.0,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let mut plan = label_plan(&tx, change)?;
+        if expected_generation != plan.preview.generation {
+            return Err(invalid("label catalog changed; preview again"));
+        }
+        if plan.preview.draft_blocked {
+            return Err(invalid(
+                "resolve the recovery draft before global label changes",
+            ));
+        }
+        if plan.preview.destination.is_none() && plan.preview.collection_count > 0 {
+            return Err(invalid(
+                "update dependent saved collections before removing labels",
+            ));
+        }
+        let source = &plan.preview.source;
+        // Bump each affected note exactly once, including archived/trashed notes.
+        tx.execute("UPDATE notes SET revision=revision+1 WHERE id IN (SELECT nl.note_id FROM note_labels nl JOIN labels l ON l.id=nl.label_id WHERE l.path=?1 OR substr(l.path,1,length(?1)+1)=?1||'/')",[source])?;
+        if let Some(dest) = &plan.preview.destination {
+            for (id, path) in &plan.paths {
+                let new_path = rename_label_path(path, source, dest)?;
+                tx.execute(
+                    "UPDATE labels SET path=?1 WHERE id=?2",
+                    params![new_path, id],
+                )?;
+            }
+            for record in plan.collections {
+                let mut filter = record.filter;
+                let old = filter
+                    .label
+                    .as_deref()
+                    .ok_or_else(|| invalid("invalid collection dependency"))?;
+                filter.label = Some(rename_label_path(old, source, dest)?);
+                let json = serde_json::to_string(&filter)?;
+                if tx.execute("UPDATE saved_searches SET filter_json=?1,revision=revision+1 WHERE id=?2 AND revision=?3",params![json,record.id,record.revision])?!=1{return Err(invalid("collection changed"));}
+            }
+        } else {
+            tx.execute("DELETE FROM note_labels WHERE label_id IN (SELECT id FROM labels WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/')",[source])?;
+            tx.execute(
+                "DELETE FROM labels WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/'",
+                [source],
+            )?;
+        }
+        // Invalidate pre-existing memory-only editor sessions too. A stored
+        // draft was rejected before mutation, so this never discards content.
+        let draft_generation:i64=tx.query_row(
+            "UPDATE editor_draft SET generation=generation+1 WHERE slot=1 AND payload IS NULL RETURNING generation",[],|r|r.get(0))?;
+        plan.preview.draft_generation = draft_generation;
+        tx.commit()?;
+        Ok(plan.preview)
     }
     pub fn filtered(&self, filter: &NoteFilter, preview: bool) -> Result<Vec<Note>> {
         self.filtered_window(filter, preview, LIMIT, None)
@@ -948,4 +1077,147 @@ fn normalize_filter(filter: &NoteFilter) -> Result<NoteFilter> {
         .map(|v| normalize_label(v))
         .transpose()?;
     Ok(f)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelTreeRequest {
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default = "default_page_size")]
+    pub limit: i64,
+}
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LabelNode {
+    pub path: String,
+    pub note_count: i64,
+    pub direct_count: i64,
+    pub has_children: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct LabelTreePage {
+    pub parent: Option<String>,
+    pub nodes: Vec<LabelNode>,
+    pub next: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelChange {
+    pub source: String,
+    #[serde(default)]
+    pub destination: Option<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct LabelChangePreview {
+    pub source: String,
+    pub destination: Option<String>,
+    pub generation: i64,
+    pub label_count: usize,
+    pub note_count: i64,
+    pub collection_count: usize,
+    pub draft_blocked: bool,
+    pub draft_generation: i64,
+}
+struct LabelPlan {
+    preview: LabelChangePreview,
+    paths: Vec<(i64, String)>,
+    collections: Vec<SavedSearch>,
+}
+fn in_subtree(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+fn rename_label_path(path: &str, source: &str, dest: &str) -> Result<String> {
+    if !in_subtree(path, source) {
+        return Err(invalid("path outside label subtree"));
+    }
+    normalize_label(&format!("{dest}{}", &path[source.len()..]))
+}
+fn label_plan(c: &Connection, change: &LabelChange) -> Result<LabelPlan> {
+    let source = normalize_label(&change.source)?;
+    let destination = change
+        .destination
+        .as_deref()
+        .map(normalize_label)
+        .transpose()?;
+    if let Some(dest) = &destination {
+        if in_subtree(dest, &source) || in_subtree(&source, dest) {
+            return Err(invalid("overlapping source and destination"));
+        }
+        let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM labels WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/')",[dest],|r|r.get(0))?;
+        if exists {
+            return Err(invalid("destination subtree already exists"));
+        }
+    }
+    let mut stmt=c.prepare("SELECT id,path FROM labels WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' ORDER BY path LIMIT 1001")?;
+    let paths = stmt
+        .query_map([&source], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if paths.is_empty() || paths.len() > 1000 {
+        return Err(invalid("label subtree missing or exceeds 1000 definitions"));
+    }
+    let note_count:i64=c.query_row("SELECT count(DISTINCT nl.note_id) FROM note_labels nl JOIN labels l ON l.id=nl.label_id WHERE l.path=?1 OR substr(l.path,1,length(?1)+1)=?1||'/'",[&source],|r|r.get(0))?;
+    if note_count > 10000 {
+        return Err(invalid("label operation exceeds 10000 affected notes"));
+    }
+    let mut stmt =
+        c.prepare("SELECT id,name,revision,filter_json FROM saved_searches ORDER BY id LIMIT 101")?;
+    let records = stmt
+        .query_map([], saved_search_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if records.len() > 100 {
+        return Err(invalid("collection capacity exceeded"));
+    }
+    let mut collections = Vec::new();
+    for record in records {
+        let filter = normalize_filter(&record.filter)?;
+        if filter
+            .label
+            .as_deref()
+            .is_some_and(|path| in_subtree(path, &source))
+        {
+            collections.push(record);
+        }
+    }
+    if let Some(dest) = &destination {
+        for (_, path) in &paths {
+            rename_label_path(path, &source, dest)?;
+        }
+        for record in &collections {
+            if let Some(path) = &record.filter.label {
+                rename_label_path(path, &source, dest)?;
+            }
+        }
+    }
+    let generation = c.query_row(
+        "SELECT generation FROM label_catalog_state WHERE slot=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let (draft_blocked, draft_generation): (bool, i64) = c.query_row(
+        "SELECT payload IS NOT NULL,generation FROM editor_draft WHERE slot=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let preview = LabelChangePreview {
+        source,
+        destination,
+        generation,
+        label_count: paths.len(),
+        note_count,
+        collection_count: collections.len(),
+        draft_blocked,
+        draft_generation,
+    };
+    Ok(LabelPlan {
+        preview,
+        paths,
+        collections,
+    })
 }

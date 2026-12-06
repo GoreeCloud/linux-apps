@@ -1,5 +1,9 @@
 # Noteflow changelog
 
+## 0.1.0-dev.7 — development candidate
+
+Schema 6 adds a paginated hierarchical label navigator, distinct subtree counts, generation-checked impact previews and atomic global subtree rename/removal of label associations only. Renames rewrite directly dependent saved filters; removal rejects dependencies; stored recovery drafts block changes and prior memory-only sessions are invalidated. Eight new functional regressions and native synthetic workflow. No new dependencies or production release claim.
+
 ## 0.1.0-dev.6 — development candidate
 
 Schema 5 adds persistent smart collections/saved filters, local management dialog, live membership queries, revision-checked updates/removal of definitions only, nonreused identifiers, bounded validation and CLI parity. Six additional regressions and native collection workflow smoke. No new dependencies or production release claim.
