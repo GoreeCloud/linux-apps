@@ -4,8 +4,8 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id:win
-    width:1080;height:740;minimumWidth:480;minimumHeight:420
-    title:"Noteflow"
+    width:captureMode?560:1080;height:captureMode?510:740;minimumWidth:480;minimumHeight:420
+    title:captureMode?"FlowCapture · Noteflow":"Noteflow"
     visible:true
     property color canvas:"#F7F7F7"
     property color surface:"#FFFFFF"
@@ -170,6 +170,7 @@ ApplicationWindow {
     property string status:"Loading local notes…"
     property var editing:null
     property bool draftReady:selfTest
+    property bool compactCapture:captureMode
     property double draftGeneration:0
     property bool draftPresent:false
     property bool recovered:false
@@ -210,9 +211,21 @@ ApplicationWindow {
             pendingIntent="";recoveryBlocked=true
         }
     }
+    function appendClipboard(){
+        if(!editorWritable||noteKind!=="text")return
+        const result=localBridge.appendClipboardText(bodyField.text)
+        if(result.ok){
+            bodyField.text=result.text;bodyField.cursorPosition=bodyField.length
+            bodyField.forceActiveFocus();status="Clipboard text appended locally"
+        }else status=result.message
+    }
+    function requestDiscard(){
+        if(draftPresent||dirty||recovered)discardConfirm.open()
+        else discardEditor()
+    }
     function discardEditor(){
         if(localBridge.busy||!draftReady)return
-        if(!draftPresent&&!dirty&&!recovered){editor.close();return}
+        if(!draftPresent&&!dirty&&!recovered){editor.close();if(compactCapture)Qt.quit();return}
         send({action:"draft_discard",generation:draftGeneration})
     }
     function finishEditor(){
@@ -280,7 +293,9 @@ ApplicationWindow {
         colorChoice.currentIndex=0;labelEditor.text="";listItems.clear()
         if(noteKind==="checklist")listItems.append({itemText:"",done:false})
         changedItems();status="New local "+(noteKind==="checklist"?"checklist":"note")
-        editor.open();titleField.forceActiveFocus()
+        editor.open()
+        if(compactCapture&&noteKind==="text")bodyField.forceActiveFocus()
+        else titleField.forceActiveFocus()
     }
     function loadEditor(n){
         recovered=false;recoveryBlocked=false;acknowledgedSnapshot=""
@@ -317,7 +332,7 @@ ApplicationWindow {
                 }
                 if(action.indexOf("collection")===0&&collectionDialog.visible)
                     collectionError.text="Local collection operation failed. Refresh the list; names must be unique and revisions current."
-                if(selfTest)Qt.exit(4)
+                if(selfTest||captureTest.length)Qt.exit(4)
                 return
             }
             if(action==="draft_load"){
@@ -329,7 +344,38 @@ ApplicationWindow {
                     testStep=41;discardEditor();return
                 }
                 if(result.draft)recoverDraft(result.draft)
+                else if(compactCapture)newNote(captureKind)
                 else refresh()
+                if(captureTest.length){
+                    if(!editor.visible){Qt.exit(50);return}
+                    if(captureTest==="recovery"||captureTest==="discard"){
+                        if(!recovered||bodyField.text!=="Unpublished capture text"||labelEditor.text!=="Ideas/Capture"){Qt.exit(58);return}
+                        if(captureTest==="discard"){
+                            requestDiscard()
+                            if(!discardConfirm.visible){Qt.exit(63);return}
+                            discardConfirm.accept()
+                        }else save(false)
+                    }else if(captureTest==="checklist"){
+                        if(noteKind!=="checklist"||listItems.count!==1){Qt.exit(59);return}
+                        titleField.text="Synthetic capture checklist"
+                        listItems.setProperty(0,"itemText","First item")
+                        listItems.setProperty(0,"done",true)
+                        listItems.append({itemText:"Second item",done:false});changedItems()
+                        save(false)
+                    }else if(captureTest==="keep"){
+                        bodyField.text="Keep this unpublished";checkpoint("quit",false)
+                    }else if(["empty","oversize","nul"].includes(captureTest)){
+                        bodyField.text="Unchanged body";appendClipboard()
+                        if(bodyField.text!=="Unchanged body"||status==="Clipboard text appended locally"){Qt.exit(64);return}
+                        save(false)
+                    }else{
+                        if(bodyField.text!==""||noteKind!=="text"){Qt.exit(60);return}
+                        titleField.text="Synthetic capture";bodyField.text="Captured thought"
+                        appendClipboard()
+                        if(bodyField.text!=="Captured thought\nClipboard <literal>\nsecond line"){Qt.exit(61);return}
+                        save(false)
+                    }
+                }
                 return
             }
             if(action==="draft_checkpoint"){
@@ -349,13 +395,14 @@ ApplicationWindow {
             if(action==="draft_discard"){
                 acceptDraftState(result);finishEditor()
                 if(selfTest&&testStep===41){testStep=42;send({action:"list",view:"active"});return}
-                status="Draft discarded";refresh();return
+                status="Draft discarded";if(compactCapture)Qt.quit();else refresh();return
             }
             if(action==="draft_commit"){
                 draftGeneration=result.generation;draftPresent=false;acknowledgedSnapshot=""
                 recovered=false;recoveryBlocked=false;pendingDraft=null
                 const wasNew=!editing||pendingCopy
                 result=result.note
+                if(compactCapture){finishEditor();Qt.quit();return}
                 action=wasNew?"create":"edit"
             }
             if(selfTest){
@@ -640,8 +687,11 @@ ApplicationWindow {
     }
     Shortcut{sequence:"Ctrl+N";enabled:draftReady&&!localBridge.busy&&!editor.visible;onActivated:win.newNote("text")}
     Shortcut{sequence:"Ctrl+Shift+N";enabled:draftReady&&!localBridge.busy&&!editor.visible;onActivated:win.newNote("checklist")}
-    Shortcut{sequence:"Ctrl+F";enabled:!editor.visible;onActivated:search.forceActiveFocus()}
+    Shortcut{sequence:"Ctrl+F";enabled:!compactCapture&&!editor.visible;onActivated:search.forceActiveFocus()}
+    Shortcut{sequence:"Ctrl+Return";enabled:editor.visible&&canSave;onActivated:save(false)}
+    Shortcut{sequence:"Ctrl+Enter";enabled:editor.visible&&canSave;onActivated:save(false)}
     ColumnLayout{
+        visible:!compactCapture
         anchors.fill:parent;anchors.margins:24;spacing:16
         RowLayout{
             Layout.fillWidth:true;spacing:12
@@ -755,10 +805,20 @@ ApplicationWindow {
         }
         Label{Layout.fillWidth:true;text:localBridge.busy?"Working locally…":status;color:soft;font.pixelSize:12;elide:Text.ElideRight}
     }
+    ColumnLayout {
+        anchors.centerIn:parent
+        width:Math.min(parent.width-48,400)
+        visible:compactCapture&&!editor.visible
+        spacing:12
+        Label {Layout.fillWidth:true;text:"FlowCapture";font.pixelSize:26;font.weight:Font.DemiBold;color:ink}
+        Label {Layout.fillWidth:true;text:status;wrapMode:Text.Wrap;textFormat:Text.PlainText;color:soft}
+        Button {text:"Retry local recovery";enabled:!localBridge.busy;onClicked:{draftReady=false;send({action:"draft_load"})}}
+        Button {text:"Close";enabled:!localBridge.busy;onClicked:Qt.quit()}
+    }
     Dialog{
         id:editor;modal:true;anchors.centerIn:parent
         width:Math.min(win.width-40,640);height:Math.min(win.height-40,520)
-        title:(editing?"Edit ":"New ")+(noteKind==="checklist"?"checklist":"note")
+        title:compactCapture&&recovered?"FlowCapture · Recovered draft":(compactCapture?"FlowCapture · ":"")+(editing?"Edit ":"New ")+(noteKind==="checklist"?"checklist":"note")
         closePolicy:Popup.NoAutoClose
         ColumnLayout{
             anchors.fill:parent;spacing:12
@@ -850,12 +910,19 @@ ApplicationWindow {
                     onClicked:{listItems.append({itemText:"",done:false});changedItems();checklistEditor.positionViewAtEnd()}
                 }
             }
+            Button {
+                text:"Append clipboard text"
+                visible:compactCapture&&noteKind==="text"
+                enabled:editorWritable
+                Accessible.name:"Explicitly append plain text from clipboard"
+                onClicked:appendClipboard()
+            }
             Label{Layout.fillWidth:true;text:localBridge.busy?"Working locally…":dirty?status+" · Editor changes not published":status;color:soft;wrapMode:Text.Wrap;font.pixelSize:12}
             RowLayout{
                 Layout.fillWidth:true
-                Button{text:"Discard / close";enabled:!localBridge.busy;onClicked:discardEditor()}
+                Button{text:"Discard / close";enabled:!localBridge.busy;onClicked:requestDiscard()}
                 Item{Layout.fillWidth:true}
-                Button{text:"Save";visible:!editing||!editing.trashed;enabled:canSave;onClicked:win.save(false)}
+                Button{text:compactCapture?"Save & close":"Save";visible:!editing||!editing.trashed;enabled:canSave;onClicked:win.save(false)}
             }
             RowLayout {
                 visible:editorWritable
@@ -871,7 +938,7 @@ ApplicationWindow {
                 onClicked:reloadConfirm.open()
             }
             RowLayout{
-                visible:editing!==null&&!recovered;Layout.fillWidth:true
+                visible:!compactCapture&&editing!==null&&!recovered;Layout.fillWidth:true
                 Button{text:editing&&editing.pinned?"Unpin":"Pin";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty&&!draftPresent;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.pinned?"unpin":"pin"})}
                 Button{text:editing&&editing.archived?"Unarchive":"Archive";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty&&!draftPresent;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.archived?"unarchive":"archive"})}
                 Button{text:editing&&editing.trashed?"Restore":"Trash";enabled:!localBridge.busy&&!dirty&&!draftPresent&&editing!==null;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.trashed?"restore":"trash"})}
@@ -1049,6 +1116,14 @@ ApplicationWindow {
                 Button {text:"Apply";enabled:labelImpact!==null&&!labelImpact.draft_blocked&&(labelImpact.destination!==null||labelImpact.collection_count===0)&&!localBridge.busy;onClicked:{impactDialog.close();applyLabelImpact()}}
             }
         }
+    }
+
+    Dialog {
+        id:discardConfirm;parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;width:Math.min(win.width-48,420);title:"Discard editor changes?"
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        Label {width:parent.width;wrapMode:Text.Wrap;text:"Discard the current unfinished changes and their local recovery checkpoint? Committed notes are not deleted."}
+        onAccepted:discardEditor()
     }
 
 }

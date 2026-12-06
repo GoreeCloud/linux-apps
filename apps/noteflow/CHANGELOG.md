@@ -1,5 +1,9 @@
 # Noteflow changelog
 
+## 0.1.0-dev.8 — development candidate
+
+FlowCapture compact native text/checklist startup, recovery-first composition, acknowledged save-and-close/keep/discard, explicit bounded clipboard append, editor discard confirmation, Ctrl+Enter/Return save, CLI capture, validated source desktop actions and refreshed adjacent CLI build target. Eight isolated capture scenarios added to CI. Schema 6 unchanged; no new runtime dependencies or production release claim.
+
 ## 0.1.0-dev.7 — development candidate
 
 Schema 6 adds a paginated hierarchical label navigator, distinct subtree counts, generation-checked impact previews and atomic global subtree rename/removal of label associations only. Renames rewrite directly dependent saved filters; removal rejects dependencies; stored recovery drafts block changes and prior memory-only sessions are invalidated. Eight new functional regressions and native synthetic workflow. No new dependencies or production release claim.
