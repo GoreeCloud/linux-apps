@@ -5,3 +5,5 @@ First component: [System Manager](../apps/system-manager/README.md). 0.1.0 found
 Noteflow: dedicated apps/noteflow/ component. Initial Qt Quick 6.12.0/Rust storage and masonry foundation candidate; next qualify hosted CI, design-reference and accessibility, paging/virtualization, autosave, checklists, labels, offline reminders, media, encryption, migration, signed packaging and release gates. Strictly offline runtime; no cloud or remote services.
 
 Noteflow organization increment: schema 2, colors and flat checklists now in candidate qualification. Next local drafts/autosave, labels and paging/virtualization; release gates unchanged.
+
+Noteflow recovery increment: schema 3 and draft checkpoint/recovery are candidate features. Next qualify the recovery increment, then labels and filtering, pagination/virtualization, native capture, and physical UI/AT and offline qualification. Automatic publication of valid edits is still a separate design decision.

@@ -1,6 +1,6 @@
 # Noteflow
 
-Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.2 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
+Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.3 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
 
 ## Native local build
 
@@ -19,11 +19,15 @@ Dependency acquisition and SDK installation are build-time operations, not appli
 
 ## Verified candidate scope
 
-- SQLite 3.54.1 with application ID/version, transactions and FTS5 literal phrase search. Schema 2 upgrades schema 1 in an immediate transaction; preserves existing text notes, revisions, pin/archive/trash and search entries. Schema 1 binaries reject schema 2; do not downgrade an upgraded data directory. Compare-and-set revisions prevent stale edits. Create/edit, show/list, pin/unpin, archive/unarchive, logical trash/restore, quick_check.
+- SQLite 3.54.1 with application ID/version, transactions and FTS5 literal phrase search. Schema 3 upgrades schema 1 or 2 in an immediate transaction; preserves existing text notes, checklists, revisions, colors and search entries. Older binaries reject schema 3; do not downgrade an upgraded data directory. Compare-and-set revisions prevent stale edits. Create/edit, show/list, pin/unpin, archive/unarchive, logical trash/restore, quick_check.
 - Native QML variable-height shortest-column packing, separate pinned and other notes, alternate sequential list, compact editor, explicit save/discard, local search, archive/trash views. User-selected neutral, Iris, Lagoon, Ember or Moss colors use GC UI candidate accent-container/foreground roles. Flat checklists support add/edit/remove/reorder and completion state in the editor, and read-only checked-item previews with counts in masonry. Up to 100 single-line items (2048 UTF-8 bytes each), first six previews (120 characters each). Kind conversion and nested items are not implemented. Checklist search indexes item text through a derived body; updates and items commit atomically. Core reads the full note on open; previews are bounded to 600 Unicode code points. Maximum 200 notes/search results; no pagination or virtualization yet. This is the first FlowGrid increment, not the complete engine.
 - Asynchronous fixed adjacent Rust process, typed local JSON over stdin/stdout (GUI titles and note bodies not in process arguments), one operation at a time and bounded input/output/time. No shell or remote listener. CXX-Qt remains a future qualification decision; this bridge follows the monorepo's established native process pattern.
 - Private app directory mode 0700, DB file mode 0600, same-owner regular single-link file and symlink checks. This is **plaintext storage**, not encrypted or hardened against hostile same-user filesystem paths. XDG_DATA_HOME or HOME/.local/share/noteflow. No root runtime or permanent deletion. Save feedback follows confirmed transaction commit; timed-out writes require refresh/reconciliation before retry.
 - Neutral GC UI candidate tokens from gc-ui token blob bb9a80f0bcf3c0718befdf12de72ab2702ecd045 (MIT). Native token adoption, branded icon/window nodes, dark mode, accessibility and reference-based VFS still pending.
+
+## Local draft recovery
+
+The editor checks for changes every 850 ms and checkpoints its typed content to a single private SQLite recovery slot. Checkpoints may contain incomplete text or checklist items; they remain separate from committed notes and FTS. The interval is not a guarantee of maximum data loss: busy operations, failed writes and termination before an acknowledgement can leave newer memory-only edits. Startup restores the saved checkpoint before normal browsing. Keep draft & quit waits for successful checkpoint; Save checkpoints then atomically commits the note and clears the recovery slot. Save as copy preserves the original note. Discard explicitly clears the recovery slot. Expected note revision and draft generation prevent stale sessions from replacing newer content, and replay after a committed save cannot create a duplicate. On uncertain failure, reload disk recovery only after explicit confirmation; unsaved memory-only changes may be lost. There is one recovery slot per database, not a multi-document recovery system. Recovery is plaintext under the same local storage boundary; do not use for sensitive notes until encryption is qualified. No automatic publication of edits, crash-proof durability guarantee, or power-loss qualification.
 
 ## CLI
 
@@ -43,6 +47,6 @@ target/debug/noteflow --data-dir "$d" note color ID REVISION moss
 printf '%s' '[{"text":"Tea","checked":true},{"text":"Coffee","checked":true}]' | target/debug/noteflow --data-dir "$d" checklist edit ID CURRENT_REVISION Groceries
 ```
 
-See `--help` for commands. JSON on success, errors exit 1; CLI list/search return full content for up to 200 records. Use synthetic inputs during development. Direct CLI title/search arguments may be observable to same-user processes; desktop uses stdin. No real data was created during qualification. No permanent delete, autosave, nested checklists, labels, reminders, media, encryption, version history, imports/exports, offline AI, package, installation or release is verified. No network-denied containment certification; synthetic self-test syscall trace is limited evidence.
+The local inspection command `noteflow --data-dir "$d" draft show` returns the recovery slot and generation as JSON. Treat this output as private content. See `--help` for commands. JSON on success, errors exit 1; CLI list/search return full content for up to 200 records. Use synthetic inputs during development. Direct CLI title/search arguments may be observable to same-user processes; desktop uses stdin. No real data was created during qualification. No permanent delete, automatic publication of edits, nested checklists, labels, reminders, media, encryption, version history, imports/exports, offline AI, package, installation or release is verified. No network-denied containment certification; synthetic self-test syscall trace is limited evidence.
 
 MIT first-party code, existing root license unchanged. See THIRD_PARTY_NOTICES.md and CHANGELOG.md.

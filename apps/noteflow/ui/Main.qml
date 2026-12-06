@@ -21,11 +21,68 @@ ApplicationWindow {
     property bool listMode:false
     property string status:"Loading local notes…"
     property var editing:null
+    property bool draftReady:selfTest
+    property double draftGeneration:0
+    property bool draftPresent:false
+    property bool recovered:false
+    property bool recoveryBlocked:false
+    property string acknowledgedSnapshot:""
+    property string pendingIntent:""
+    property bool pendingCopy:false
+    property var pendingDraft:null
+    function snapshot(){
+        return {target:editing?{id:editing.id,revision:editing.revision}:null,
+            content:{title:titleField.text,body:noteKind==="text"?bodyField.text:"",
+            kind:noteKind,items:noteKind==="checklist"?checklistItems():[],
+            color:notePalette.names[colorChoice.currentIndex]}}
+    }
+    function snapshotKey(d){return JSON.stringify(d)}
+    function acceptDraftState(result){
+        draftGeneration=result.generation;draftPresent=result.draft!==null
+        acknowledgedSnapshot=draftPresent?snapshotKey(result.draft):""
+    }
+    function recoverDraft(d){
+        recovered=true
+        const c=d.content
+        editing=d.target?{id:d.target.id,revision:d.target.revision,title:c.title,body:c.body,
+            kind:c.kind,color:c.color||"neutral",items:c.items,trashed:false}:null
+        noteKind=c.kind;titleField.text=c.title;bodyField.text=c.kind==="text"?c.body:""
+        colorChoice.currentIndex=notePalette.index(c.color||"neutral")
+        listItems.clear()
+        for(const item of c.items)listItems.append({itemText:item.text,done:item.checked})
+        changedItems();editor.open();titleField.forceActiveFocus()
+        acknowledgedSnapshot=snapshotKey(snapshot())
+        status="Recovered local draft. Save, save a copy, or discard."
+    }
+    function checkpoint(intent,asCopy){
+        if(!draftReady||localBridge.busy||!editor.visible)return
+        pendingIntent=intent;pendingCopy=!!asCopy;pendingDraft=snapshot()
+        if(!send({action:"draft_checkpoint",generation:draftGeneration,draft:pendingDraft})){
+            pendingIntent="";recoveryBlocked=true
+        }
+    }
+    function discardEditor(){
+        if(localBridge.busy||!draftReady)return
+        if(!draftPresent&&!dirty&&!recovered){editor.close();return}
+        send({action:"draft_discard",generation:draftGeneration})
+    }
+    function finishEditor(){
+        recovered=false;recoveryBlocked=false;pendingIntent="";pendingDraft=null
+        editor.close()
+    }
+    Timer {
+        interval:850;repeat:true
+        running:editor.visible&&draftReady&&(!selfTest||testStep===39)
+        onTriggered:{
+            if(!localBridge.busy&&!recoveryBlocked&&editorWritable&&(dirty||draftPresent)
+              &&snapshotKey(snapshot())!==acknowledgedSnapshot)checkpoint("auto",false)
+        }
+    }
     NotePalette { id:notePalette }
     ListModel { id:listItems }
     property string noteKind:"text"
     property int itemVersion:0
-    property bool editorWritable:!localBridge.busy&&(!editing||!editing.trashed)
+    property bool editorWritable:draftReady&&!localBridge.busy&&(!editing||!editing.trashed)
     function checklistItems(){
         let items=[]
         for(let i=0;i<listItems.count;i++){
@@ -44,11 +101,11 @@ ApplicationWindow {
         return JSON.stringify(checklistItems())===JSON.stringify(editing.items.map(i=>({text:i.text,checked:i.checked})))
     }
     property bool canSave: editorWritable && (noteKind==="checklist" ? (itemVersion>=0&&checklistValid()) : titleField.text.trim().length>0||bodyField.text.trim().length>0)
-    property bool dirty: editor.visible && (editing ?
+    property bool dirty: editor.visible && (recovered || (editing ?
         titleField.text!==editing.title || notePalette.names[colorChoice.currentIndex]!==editing.color ||
             (noteKind==="checklist" ? (itemVersion>=0&&!sameItems()) : bodyField.text!==editing.body)
         : titleField.text.length>0 || bodyField.text.length>0 || colorChoice.currentIndex!==0 ||
-            (noteKind==="checklist"&&itemVersion>=0&&checklistItems().some(i=>i.text.length>0||i.checked)))
+            (noteKind==="checklist"&&itemVersion>=0&&checklistItems().some(i=>i.text.length>0||i.checked))))
     property int testStep:0
     property var testNote:null
     property var testChecklist:null
@@ -57,12 +114,15 @@ ApplicationWindow {
         return true
     }
     function refresh(){
+        if(!draftReady)return
         pendingQuery=view==="active"?search.text.trim():""
         if(pendingQuery.length>0)send({action:"search",query:pendingQuery})
         else send({action:"list",view:view})
     }
-    function openNote(n){send({action:"show",id:n.id})}
+    function openNote(n){if(!draftReady||draftPresent)return;send({action:"show",id:n.id})}
     function newNote(kind){
+        if(!draftReady||draftPresent||editor.visible)return
+        recovered=false;recoveryBlocked=false;acknowledgedSnapshot=""
         editing=null;noteKind=kind||"text";titleField.text="";bodyField.text=""
         colorChoice.currentIndex=0;listItems.clear()
         if(noteKind==="checklist")listItems.append({itemText:"",done:false})
@@ -70,6 +130,7 @@ ApplicationWindow {
         editor.open();titleField.forceActiveFocus()
     }
     function loadEditor(n){
+        recovered=false;recoveryBlocked=false;acknowledgedSnapshot=""
         editing=n;noteKind=n.kind;titleField.text=n.title
         bodyField.text=n.kind==="text"?n.body:""
         colorChoice.currentIndex=notePalette.index(n.color)
@@ -77,28 +138,67 @@ ApplicationWindow {
         for(const item of n.items)listItems.append({itemText:item.text,done:item.checked})
         changedItems();editor.open();titleField.forceActiveFocus()
     }
-    function save(){
+    function save(asCopy){
         if(!canSave)return
-        const r={action:editing?"edit":"create",title:titleField.text,kind:noteKind,
-            body:noteKind==="text"?bodyField.text:"",items:noteKind==="checklist"?checklistItems():[],
-            color:notePalette.names[colorChoice.currentIndex]}
-        if(editing){r.id=editing.id;r.revision=editing.revision}
-        send(r)
+        checkpoint("commit",asCopy)
     }
     function selectView(v){
         view=v;search.text="";appliedQuery="";notes=[];refresh()
     }
     onClosing:function(close){
-        if(localBridge.busy||editor.visible){close.accepted=false;status="Finish the local operation or discard the open editor first."}
+        if(localBridge.busy||editor.visible){close.accepted=false;status="Finish the local operation, save, keep draft and quit, or discard."}
     }
     Component.onCompleted: {
         if(selfTest){testStep=1;send({action:"create",title:"Synthetic A",body:"Coffee and ideas"})}
-        else refresh()
+        else send({action:"draft_load"})
     }
     Connections{
         target:localBridge
         function onCompleted(action,ok,result,message){
-            if(!ok){status=message;if(selfTest)Qt.exit(4);return}
+            if(!ok){
+                status=message
+                if(action.indexOf("draft_")===0){recoveryBlocked=true;pendingIntent=""}
+                if(selfTest)Qt.exit(4)
+                return
+            }
+            if(action==="draft_load"){
+                acceptDraftState(result);draftReady=true
+                if(selfTest&&testStep===40){
+                    if(!result.draft||result.draft.content.body!=="Unpublished recovery text"){Qt.exit(18);return}
+                    recoverDraft(result.draft)
+                    if(bodyField.text!=="Unpublished recovery text"||!draftPresent){Qt.exit(19);return}
+                    testStep=41;discardEditor();return
+                }
+                if(result.draft)recoverDraft(result.draft)
+                else refresh()
+                return
+            }
+            if(action==="draft_checkpoint"){
+                acceptDraftState(result)
+                acknowledgedSnapshot=snapshotKey(pendingDraft)
+                recoveryBlocked=false
+                const intent=pendingIntent;pendingIntent=""
+                if(selfTest&&testStep===39){testStep=40;editor.close();send({action:"draft_load"});return}
+                if(intent==="commit"){
+                    if(!send({action:"draft_commit",generation:draftGeneration,draft:pendingDraft,as_copy:pendingCopy}))
+                        recoveryBlocked=true
+                }else if(intent==="quit"){
+                    finishEditor();Qt.quit()
+                }else status="Draft saved locally · not yet published"
+                return
+            }
+            if(action==="draft_discard"){
+                acceptDraftState(result);finishEditor()
+                if(selfTest&&testStep===41){testStep=42;send({action:"list",view:"active"});return}
+                status="Draft discarded";refresh();return
+            }
+            if(action==="draft_commit"){
+                draftGeneration=result.generation;draftPresent=false;acknowledgedSnapshot=""
+                recovered=false;recoveryBlocked=false;pendingDraft=null
+                const wasNew=!editing||pendingCopy
+                result=result.note
+                action=wasNew?"create":"edit"
+            }
             if(selfTest){
                 if(testStep===1){testNote=result;testStep=2;send({action:"create",title:"Synthetic B",body:"A long note with several lines.\nSecond line.\nThird line.\nFourth line."});return}
                 if(testStep===2){testStep=20;send({action:"create",title:"Synthetic C",body:"Short note"});return}
@@ -145,6 +245,11 @@ ApplicationWindow {
                     if(result.length!==5){Qt.exit(16);return}
                     notes=result;win.width=1080;finalGeometry.start();return
                 }
+                if(testStep===42){
+                    if(result.length!==5||draftPresent){Qt.exit(20);return}
+                    console.log("Noteflow desktop self-test passed: five persisted notes, responsive masonry, colors, checklists, atomic draft commit and recovery/discard.")
+                    Qt.exit(0);return
+                }
             }
             if(action==="list"||action==="search"){
                 notes=result;appliedQuery=pendingQuery;status=notes.length===200?"Showing first 200 notes · local only":"Stored locally · "+notes.length+" notes"
@@ -175,12 +280,12 @@ ApplicationWindow {
         id:finalGeometry;interval:300
         onTriggered:{
             if(!pinned.geometryValid()||!recent.geometryValid()||recent.notes.length!==4){Qt.exit(17);return}
-            console.log("Noteflow desktop self-test passed: five persisted notes, responsive masonry, note colors, checklist create/reorder/completion and indexed search.")
-            Qt.exit(0)
+            newNote("text");titleField.text="Recovered test";bodyField.text="Unpublished recovery text"
+            testStep=39
         }
     }
-    Shortcut{sequence:"Ctrl+N";enabled:!localBridge.busy&&!editor.visible;onActivated:win.newNote("text")}
-    Shortcut{sequence:"Ctrl+Shift+N";enabled:!localBridge.busy&&!editor.visible;onActivated:win.newNote("checklist")}
+    Shortcut{sequence:"Ctrl+N";enabled:draftReady&&!localBridge.busy&&!editor.visible;onActivated:win.newNote("text")}
+    Shortcut{sequence:"Ctrl+Shift+N";enabled:draftReady&&!localBridge.busy&&!editor.visible;onActivated:win.newNote("checklist")}
     Shortcut{sequence:"Ctrl+F";enabled:!editor.visible;onActivated:search.forceActiveFocus()}
     ColumnLayout{
         anchors.fill:parent;anchors.margins:24;spacing:16
@@ -192,17 +297,18 @@ ApplicationWindow {
                 Label{text:"Your notes. Only on this device.";font.pixelSize:12;color:soft}
             }
             Item{Layout.fillWidth:true}
-            Button{text:"Checklist";enabled:!localBridge.busy;onClicked:win.newNote("checklist");Accessible.name:"Create a checklist"}
-            Button{text:"New note";enabled:!localBridge.busy;onClicked:win.newNote("text");Accessible.name:"Create a new note"}
+            Button{text:"Retry local load";visible:!draftReady;enabled:!localBridge.busy;onClicked:send({action:"draft_load"})}
+            Button{text:"Checklist";enabled:draftReady&&!localBridge.busy;onClicked:win.newNote("checklist");Accessible.name:"Create a checklist"}
+            Button{text:"New note";enabled:draftReady&&!localBridge.busy;onClicked:win.newNote("text");Accessible.name:"Create a new note"}
         }
         RowLayout{
             Layout.fillWidth:true;spacing:8
             TextField{
-                id:search;Layout.fillWidth:true;placeholderText:"Search notes · Enter to apply";enabled:view==="active"&&!localBridge.busy
+                id:search;Layout.fillWidth:true;placeholderText:"Search notes · Enter to apply";enabled:draftReady&&view==="active"&&!localBridge.busy
                 onAccepted:win.refresh()
                 Accessible.name:"Search notes"
             }
-            Button{text:"Search";enabled:view==="active"&&!localBridge.busy;onClicked:win.refresh()}
+            Button{text:"Search";enabled:draftReady&&view==="active"&&!localBridge.busy;onClicked:win.refresh()}
             Button{text:"Clear";enabled:search.text.length>0&&!localBridge.busy;onClicked:{search.text="";win.refresh()}}
             Button{text:listMode?"Masonry":"List";enabled:!localBridge.busy;onClicked:listMode=!listMode}
         }
@@ -216,7 +322,7 @@ ApplicationWindow {
                     id:pinned;width:parent.width;uniformList:listMode
                     notes:view==="active"?win.notes.filter(n=>n.pinned):[]
                     surface:win.surface;foreground:win.ink;subtle:win.soft;outline:win.outline
-                    interactive:!localBridge.busy;onOpened:function(n){win.openNote(n)}
+                    interactive:draftReady&&!localBridge.busy;onOpened:function(n){win.openNote(n)}
                 }
                 Label{
                     text:view==="active"?(appliedQuery?"SEARCH RESULTS":"NOTES"):(view==="archive"?"ARCHIVE":"TRASH")
@@ -226,7 +332,7 @@ ApplicationWindow {
                     id:recent;width:parent.width;uniformList:listMode
                     notes:view==="active"?win.notes.filter(n=>!n.pinned):win.notes
                     surface:win.surface;foreground:win.ink;subtle:win.soft;outline:win.outline
-                    interactive:!localBridge.busy;onOpened:function(n){win.openNote(n)}
+                    interactive:draftReady&&!localBridge.busy;onOpened:function(n){win.openNote(n)}
                 }
                 Label{
                     visible:win.notes.length===0&&!localBridge.busy
@@ -335,19 +441,52 @@ ApplicationWindow {
                     onClicked:{listItems.append({itemText:"",done:false});changedItems();checklistEditor.positionViewAtEnd()}
                 }
             }
-            Label{Layout.fillWidth:true;text:localBridge.busy?"Working locally…":dirty?status+" · Unsaved changes":status;color:soft;wrapMode:Text.Wrap;font.pixelSize:12}
+            Label{Layout.fillWidth:true;text:localBridge.busy?"Working locally…":dirty?status+" · Editor changes not published":status;color:soft;wrapMode:Text.Wrap;font.pixelSize:12}
             RowLayout{
                 Layout.fillWidth:true
-                Button{text:"Discard / close";enabled:!localBridge.busy;onClicked:editor.close()}
+                Button{text:"Discard / close";enabled:!localBridge.busy;onClicked:discardEditor()}
                 Item{Layout.fillWidth:true}
-                Button{text:"Save";visible:!editing||!editing.trashed;enabled:canSave;onClicked:win.save()}
+                Button{text:"Save";visible:!editing||!editing.trashed;enabled:canSave;onClicked:win.save(false)}
+            }
+            RowLayout {
+                visible:editorWritable
+                Layout.fillWidth:true
+                Button{text:"Keep draft & quit";enabled:!localBridge.busy;onClicked:checkpoint("quit",false)}
+                Button{text:"Save as copy";visible:editing!==null;enabled:canSave;onClicked:save(true)}
+            }
+            Button {
+                Layout.fillWidth:true
+                visible:recoveryBlocked
+                enabled:!localBridge.busy
+                text:"Reload disk draft…"
+                onClicked:reloadConfirm.open()
             }
             RowLayout{
-                visible:editing!==null;Layout.fillWidth:true
-                Button{text:editing&&editing.pinned?"Unpin":"Pin";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.pinned?"unpin":"pin"})}
-                Button{text:editing&&editing.archived?"Unarchive":"Archive";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.archived?"unarchive":"archive"})}
-                Button{text:editing&&editing.trashed?"Restore":"Trash";enabled:!localBridge.busy&&!dirty&&editing!==null;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.trashed?"restore":"trash"})}
+                visible:editing!==null&&!recovered;Layout.fillWidth:true
+                Button{text:editing&&editing.pinned?"Unpin":"Pin";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty&&!draftPresent;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.pinned?"unpin":"pin"})}
+                Button{text:editing&&editing.archived?"Unarchive":"Archive";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty&&!draftPresent;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.archived?"unarchive":"archive"})}
+                Button{text:editing&&editing.trashed?"Restore":"Trash";enabled:!localBridge.busy&&!dirty&&!draftPresent&&editing!==null;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.trashed?"restore":"trash"})}
             }
         }
     }
+    Dialog {
+        id:reloadConfirm
+        parent:Overlay.overlay
+        anchors.centerIn:parent
+        modal:true
+        title:"Reload recovery checkpoint?"
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        width:Math.min(win.width-48,420)
+        Label {
+            width:parent.width
+            wrapMode:Text.Wrap
+            text:"Changes in this editor that were not checkpointed may be lost. The existing disk draft and committed notes will not be deleted. Copy any unsaved text before continuing."
+        }
+        onAccepted:{
+            finishEditor()
+            draftReady=false
+            if(!send({action:"draft_load"}))status="Could not load local recovery. Use Retry local load."
+        }
+    }
+
 }
