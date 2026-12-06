@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 use noteflow::{
-    ChecklistItem, Content, Draft, MAX_BODY, NoteColor, NoteFilter, NoteKind, Result, Store,
-    default_directory,
+    ChecklistItem, Content, Draft, MAX_BODY, NoteColor, NoteFilter, NoteKind, PageRequest, Result,
+    Store, default_directory,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  filter (JSON view/query/label/kind/color from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -43,6 +43,9 @@ fn number(s: &str) -> Result<i64> {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Page {
+        request: PageRequest,
+    },
     Filter {
         filter: NoteFilter,
     },
@@ -119,6 +122,12 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| "invalid local request")?;
     let store = Store::open(&dir)?;
     match request {
+        Request::Page { request } => {
+            let page = store.page(&request)?;
+            output(
+                &serde_json::json!({"notes":page.notes,"next":page.next,"labels":store.labels()?}),
+            )
+        }
         Request::Filter { filter } => output(
             &serde_json::json!({"notes":store.filtered(&filter,true)?,"labels":store.labels()?}),
         ),
@@ -230,6 +239,7 @@ fn run() -> Result<()> {
         | ["label", "list"]
         | ["label", "set", _, _]
         | ["filter"]
+        | ["page"]
         | ["draft", "show"]
         | ["database", "check"] => {}
         _ => return Err("invalid command; use --help".into()),
@@ -260,6 +270,11 @@ fn run() -> Result<()> {
             let labels: Vec<String> =
                 serde_json::from_str(&body()?).map_err(|_| "invalid label JSON")?;
             output(&s.set_labels(number(id)?, number(revision)?, &labels)?)
+        }
+        ["page"] => {
+            let request: PageRequest =
+                serde_json::from_str(&body()?).map_err(|_| "invalid page JSON")?;
+            output(&s.page(&request)?)
         }
         ["filter"] => {
             let filter: NoteFilter =

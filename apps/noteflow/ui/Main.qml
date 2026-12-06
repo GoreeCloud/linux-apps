@@ -21,6 +21,47 @@ ApplicationWindow {
     property var labelCatalog:[]
     property bool appliedFilters:false
     property bool pendingFilters:false
+    property int pageSize:48
+    property int pageNumber:1
+    property var pageHistory:[null]
+    property var nextCursor:null
+    property var appliedFilter:null
+    property var requestedHistory:[null]
+    property var requestedFilter:null
+    property real requestedScroll:0
+    function resetViewport(){
+        if(scroller.contentItem)scroller.contentItem.contentY=0
+    }
+    function requestPage(filter,history,keepScroll){
+        if(localBridge.busy)return
+        restoreScroll.stop()
+        requestedHistory=history.slice();requestedFilter=filter
+        requestedScroll=keepScroll?scroller.contentItem.contentY:0
+        pendingQuery=filter.query||""
+        pendingFilters=!!(filter.query||filter.label||filter.kind||filter.color)
+        send({action:"page",request:{filter:filter,after:history[history.length-1],limit:pageSize}})
+    }
+    Timer {
+        id:restoreScroll;interval:40
+        onTriggered:scroller.contentItem.contentY=Math.max(0,Math.min(requestedScroll,scroller.contentItem.contentHeight-scroller.availableHeight))
+    }
+    function nextPage(){
+        if(nextCursor&&appliedFilter)requestPage(appliedFilter,pageHistory.concat([nextCursor]))
+    }
+    function previousPage(){
+        if(pageHistory.length>1&&appliedFilter)requestPage(appliedFilter,pageHistory.slice(0,-1))
+    }
+    function acceptPage(result){
+        notes=result.notes;labelCatalog=result.labels;nextCursor=result.next
+        pageHistory=requestedHistory.slice();pageNumber=pageHistory.length;appliedFilter=requestedFilter
+        appliedQuery=pendingQuery;appliedFilters=pendingFilters
+        if(requestedScroll>0) {
+            // Reflow completes in a later QML layout pass. Clamp the saved
+            // position to the new content size after both sections relayout.
+            restoreScroll.restart()
+        } else resetViewport()
+        status="Page "+pageNumber+" · "+notes.length+" notes · local only"
+    }
     function enteredLabels(){
         return labelEditor.text.split(",").map(x=>x.trim()).filter(x=>x.length>0).sort()
     }
@@ -127,16 +168,17 @@ ApplicationWindow {
     property int testStep:0
     property var testNote:null
     property var testChecklist:null
+    property var testPageFirst:[]
+    property real testFirstHeight:0
+    property var testTopIds:[]
+    property var testFocusedId:null
     function send(r){
         if(!localBridge.request(r)){status="Local operation unavailable or busy.";return false}
         return true
     }
     function refresh(){
         if(!draftReady)return
-        const filter=filterRequest()
-        pendingQuery=filter.query||""
-        pendingFilters=!!(filter.query||filter.label||filter.kind||filter.color)
-        send({action:"filter",filter:filter})
+        requestPage(filterRequest(),[null])
     }
     function openNote(n){if(!draftReady||draftPresent)return;send({action:"show",id:n.id})}
     function newNote(kind){
@@ -163,7 +205,7 @@ ApplicationWindow {
         checkpoint("commit",asCopy)
     }
     function selectView(v){
-        view=v;resetFilters();appliedQuery="";appliedFilters=false;notes=[];refresh()
+        view=v;resetFilters();appliedQuery="";appliedFilters=false;notes=[];nextCursor=null;pageHistory=[null];pageNumber=1;appliedFilter=null;refresh()
     }
     onClosing:function(close){
         if(localBridge.busy||editor.visible){close.accepted=false;status="Finish the local operation, save, keep draft and quit, or discard."}
@@ -277,21 +319,59 @@ ApplicationWindow {
                 }
                 if(testStep===44){
                     if(result.notes.length!==0){Qt.exit(22);return}
-                    console.log("Noteflow desktop self-test passed: five persisted notes, masonry, draft recovery, nested label paths and combined filtering.")
-                    Qt.exit(0);return
+                    resetFilters();pageSize=2;testStep=45;refresh();return
+                }
+                if(testStep===45){
+                    acceptPage(result)
+                    if(notes.length!==2||!nextCursor||!notes[0].pinned||pageNumber!==1){Qt.exit(23);return}
+                    testPageFirst=notes.map(n=>n.id)
+                    testStep=46;nextPage();return
+                }
+                if(testStep===46){
+                    acceptPage(result)
+                    if(notes.length!==2||!nextCursor||pageNumber!==2||notes.some(n=>testPageFirst.includes(n.id))){Qt.exit(24);return}
+                    testStep=47;nextPage();return
+                }
+                if(testStep===47){
+                    acceptPage(result)
+                    if(notes.length!==1||nextCursor||pageNumber!==3){Qt.exit(25);return}
+                    testStep=48;previousPage();return
+                }
+                if(testStep===48){
+                    acceptPage(result)
+                    if(notes.length!==2||pageNumber!==2){Qt.exit(26);return}
+                    testStep=49;previousPage();return
+                }
+                if(testStep===49){
+                    acceptPage(result)
+                    if(pageNumber!==1||notes.map(n=>n.id).join(",")!==testPageFirst.join(",")){Qt.exit(27);return}
+                    let fixture=[]
+                    for(let i=0;i<48;i++){
+                        let n=Object.assign({},notes[0])
+                        n.id=i+1000;n.pinned=false;n.title="Synthetic tile "+i
+                        n.kind=i%5===0?"checklist":"text"
+                        n.body=("A mixed-width note with text.\n").repeat(i%7+2)
+                        n.items=n.kind==="checklist"?[{text:"A synthetic checked item",checked:true},{text:"A second wrapping item "+n.body.slice(0,60),checked:false}]:[]
+                        n.item_count=n.items.length;n.checked_count=n.items.length?1:0
+                        n.labels=["Work/Projects","Ideas"];fixture.push(n)
+                    }
+                    notes=fixture;win.width=1080;resetViewport();virtualTop.start();return
                 }
             }
-            if(action==="filter"){
-                notes=result.notes;labelCatalog=result.labels;appliedQuery=pendingQuery;appliedFilters=pendingFilters
-                status=notes.length===200?"Showing first 200 results · local only":"Stored locally · "+notes.length+" matching notes"
+            if(action==="page"){
+                acceptPage(result)
             }else if(action==="list"||action==="search"){
                 notes=result;appliedQuery=pendingQuery;status=notes.length===200?"Showing first 200 notes · local only":"Stored locally · "+notes.length+" notes"
             }else if(action==="show"){
                 status="Opened locally";loadEditor(result)
             }else{
                 if(editor.visible)editor.close()
-                if(action==="create"){view="active";resetFilters();appliedQuery="";appliedFilters=false;notes=[]}
-                status="Saved locally";refresh()
+                if(action==="create"){view="active";resetFilters();appliedQuery="";appliedFilters=false;notes=[];status="Saved locally";refresh()}
+                else {
+                    status="Saved locally"
+                    if(appliedFilter)requestPage(appliedFilter,pageHistory,true)
+                    else refresh()
+                }
             }
         }
     }
@@ -315,6 +395,50 @@ ApplicationWindow {
             if(!pinned.geometryValid()||!recent.geometryValid()||recent.notes.length!==4){Qt.exit(17);return}
             newNote("text");titleField.text="Recovered test";bodyField.text="Unpublished recovery text";labelEditor.text="Ideas/Local"
             testStep=39
+        }
+    }
+    Timer {
+        id:virtualTop;interval:350
+        onTriggered:{
+            const count=recent.loadedCount()
+            if(!recent.geometryValid()||count<1||count>=48){console.log("FlowGrid top",count,recent.implicitHeight);Qt.exit(28);return}
+            testFirstHeight=recent.implicitHeight;testTopIds=recent.loadedIds()
+            testFocusedId=testTopIds[0]
+            if(!recent.focusLoadedNote(testFocusedId)){console.log("FlowGrid focus unavailable");Qt.exit(32);return}
+            scroller.contentItem.contentY=Math.max(0,scroller.contentItem.contentHeight-scroller.availableHeight)
+            console.log("FlowGrid top loaded tiles",count,"of",notes.length)
+            virtualBottom.start()
+        }
+    }
+    Timer {
+        id:virtualBottom;interval:350
+        onTriggered:{
+            const count=recent.loadedCount()
+            const ids=recent.loadedIds()
+            if(!recent.geometryValid()||count<1||count>=48||testFirstHeight!==recent.implicitHeight
+              ||scroller.contentItem.contentY<=0||!ids.some(id=>!testTopIds.includes(id))||!testTopIds.some(id=>!ids.includes(id))
+              ||recent.activeNoteId()!==testFocusedId||!ids.includes(testFocusedId)){
+                console.log("FlowGrid bottom",count,recent.implicitHeight);Qt.exit(29);return
+            }
+            console.log("FlowGrid bottom loaded tiles",count,"of",notes.length,"with focused offscreen tile retained")
+            search.forceActiveFocus()
+            win.width=500;resetViewport();virtualNarrow.start()
+        }
+    }
+    Timer {
+        id:virtualNarrow;interval:350
+        onTriggered:{
+            if(!recent.geometryValid()||recent.columns!==1||recent.loadedCount()<1||recent.loadedCount()>=48){Qt.exit(31);return}
+            console.log("FlowGrid narrow loaded tiles",recent.loadedCount(),"of",notes.length)
+            listMode=true;virtualList.start()
+        }
+    }
+    Timer {
+        id:virtualList;interval:350
+        onTriggered:{
+            if(!recent.geometryValid()||recent.loadedCount()!==48||recent.columns!==1){Qt.exit(30);return}
+            console.log("Noteflow desktop self-test passed: five persisted notes, draft recovery, filtering, bidirectional paging and 48-tile viewport geometry.")
+            Qt.exit(0)
         }
     }
     Shortcut{sequence:"Ctrl+N";enabled:draftReady&&!localBridge.busy&&!editor.visible;onActivated:win.newNote("text")}
@@ -390,6 +514,8 @@ ApplicationWindow {
                 Label{text:"PINNED";font.pixelSize:12;font.weight:Font.DemiBold;color:soft;visible:pinned.notes.length>0}
                 Masonry{
                     id:pinned;width:parent.width;uniformList:listMode
+                    viewportTop:scroller.contentItem.contentY-y
+                    viewportHeight:scroller.availableHeight
                     notes:view==="active"?win.notes.filter(n=>n.pinned):[]
                     surface:win.surface;foreground:win.ink;subtle:win.soft;outline:win.outline
                     interactive:draftReady&&!localBridge.busy;onOpened:function(n){win.openNote(n)}
@@ -400,6 +526,8 @@ ApplicationWindow {
                 }
                 Masonry{
                     id:recent;width:parent.width;uniformList:listMode
+                    viewportTop:scroller.contentItem.contentY-y
+                    viewportHeight:scroller.availableHeight
                     notes:view==="active"?win.notes.filter(n=>!n.pinned):win.notes
                     surface:win.surface;foreground:win.ink;subtle:win.soft;outline:win.outline
                     interactive:draftReady&&!localBridge.busy;onOpened:function(n){win.openNote(n)}
@@ -410,6 +538,13 @@ ApplicationWindow {
                     wrapMode:Text.Wrap;width:parent.width;color:soft;padding:24
                 }
             }
+        }
+        RowLayout {
+            Layout.alignment:Qt.AlignHCenter
+            spacing:8
+            Button { text:"Previous";enabled:draftReady&&!localBridge.busy&&pageNumber>1;onClicked:previousPage() }
+            Label { text:"Page "+pageNumber;color:soft;Accessible.name:"Current page "+pageNumber }
+            Button { text:"Next";enabled:draftReady&&!localBridge.busy&&nextCursor!==null;onClicked:nextPage() }
         }
         Rectangle{
             Layout.alignment:Qt.AlignHCenter;implicitWidth:nav.implicitWidth+24;implicitHeight:nav.implicitHeight+12

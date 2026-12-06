@@ -1,5 +1,9 @@
 # Noteflow changelog
 
+## 0.1.0-dev.5 — development candidate
+
+Keyset pagination, Previous/Next navigation and viewport-limited FlowGrid note delegates with measured stable page geometry, focused-tile retention, and a sequential list fallback. CLI page command, four functional paging regressions and opt-in 100,000-note synthetic benchmark. Schema 4 and dependency versions unchanged. No production release claim.
+
 ## 0.1.0-dev.4 — development candidate
 
 Schema 4 adds normalized many-to-many labels, implicit nested paths, label-aware draft recovery, label catalogue and combined local filtering by view, literal search phrase, label, type and color. CLI label list/set and filter commands. No new dependencies or release claim.
