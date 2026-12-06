@@ -312,7 +312,7 @@ mod tests {
     use super::*;
     #[test]
     fn termination_requires_running_or_sleeping_state() {
-        for state in [b'R', b'S', b'T', b't', b'Z', b'D', b'X'] {
+        for state in *b"RSTtZDX" {
             assert_eq!(
                 allowed_action("terminate", state),
                 matches!(state, b'R' | b'S')
