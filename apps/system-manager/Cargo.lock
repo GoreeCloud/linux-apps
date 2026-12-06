@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "gc-package-inventory"
+version = "0.1.0-dev.2"
+
+[[package]]
 name = "gc-system"
-version = "0.1.0-dev"
+version = "0.1.0-dev.1"
+dependencies = [
+ "gc-package-inventory",
+]

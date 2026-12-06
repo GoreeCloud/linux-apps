@@ -7,6 +7,8 @@ pub mod duplicates;
 pub mod extended;
 mod filesystems;
 pub mod hardware;
+#[cfg(target_os = "linux")]
+pub mod packages;
 pub mod scan;
 pub mod services;
 use std::fs::File;
