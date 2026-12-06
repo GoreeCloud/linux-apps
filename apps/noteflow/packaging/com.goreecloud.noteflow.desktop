@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Noteflow
+GenericName=Offline notes
+Comment=Capture and organize local notes
+Exec=noteflow-desktop
+Terminal=false
+Categories=Utility;
+Actions=Capture;CaptureChecklist;
+
+[Desktop Action Capture]
+Name=Quick capture
+Exec=noteflow-desktop --capture
+
+[Desktop Action CaptureChecklist]
+Name=Quick checklist
+Exec=noteflow-desktop --capture-checklist

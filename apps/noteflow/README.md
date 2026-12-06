@@ -1,6 +1,6 @@
 # Noteflow
 
-Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.7 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
+Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.8 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
 
 ## Native local build
 
@@ -28,6 +28,18 @@ Dependency acquisition and SDK installation are build-time operations, not appli
 ## Local labels and filtering
 
 Assign up to 16 comma-separated label paths per note in the editor. Paths have 1–4 nonempty slash-separated segments, at most 80 UTF-8 bytes; segments are trimmed, case-sensitive, and duplicates collapse on commit. A filter for Work includes Work and Work/Projects, not Workplace or work. Labels are stored in normalized relational tables and assigned transactionally with note content; ordinary CLI edits that omit labels preserve associations. Recovery drafts include label edits. Choose a label or enter a parent path and combine it with literal phrase search, note type and color, in Notes, Archive or Trash. Filters execute before the page bound (legacy CLI filter retains its 200-result cap). The picker and CLI label list show at most 200 assigned paths on non-trashed notes (including archived notes). Parent paths are implicit, not separate tree nodes. A global rename/delete operation, full hierarchy navigator, label-catalog pagination is not implemented. Saved queries are supported by the smart collection manager below. The UI supports clearing associations through the note editor; no notes are permanently removed.
+
+## FlowCapture — native quick capture
+
+Run the adjacent native executable with `--capture` for a compact 560×510 initial window and a text composer, or `--capture-checklist` for a checklist. The same local editor and storage bridge are used, with the workspace hidden. Startup loads the existing recovery checkpoint before starting a new draft, even if its kind differs from the requested mode. The capture process exits after acknowledged save, keep-draft checkpoint or explicit discard; a failed operation remains visible with recovery controls. Ctrl+Enter/Ctrl+Return saves when the editor permits it. The in-app editor also confirms discarding unfinished work.
+
+Text capture includes an explicit **Append clipboard text** action. No clipboard is inspected at launch or monitored for changes. The action reads plain text from the local desktop clipboard, appends it with a newline if needed, and rejects empty or NUL-containing input or a combined body above 1 MiB UTF-8. Rejection leaves the editor unchanged. Clipboard data is fetched before checking its size; this is not a hardened untrusted clipboard transport or a memory-allocation guarantee. No image/HTML/selected-text capture, screenshot portal, clipboard history, background listener or automatic paste. Content remains in the editor until the existing draft checkpoint or explicit commit.
+
+`packaging/com.goreecloud.noteflow.desktop` is a validated source desktop entry with Quick capture and Quick checklist desktop actions; packaging and installation remain pending. An explicitly configured desktop-environment custom shortcut may call the reviewed full executable path with `--capture` (or `--capture-checklist`). Noteflow does not register a global shortcut, install a launcher, start a daemon, or claim Wayland/X11 portal compatibility yet. Each invocation starts a process; the shared single recovery slot and generation checks prevent silent competing commits, but there is no singleton routing or IPC.
+
+CLI: `noteflow capture [TITLE]` reads bounded UTF-8 text from stdin and commits one local note explicitly. This independent CLI mutation never changes an existing recovery draft. Title on argv may be visible to same-user process inspection; use stdin for note body and avoid sensitive titles. This candidate uses plaintext storage and is not production-qualified.
+
+Eight isolated native capture self-tests cover text and explicit clipboard append, checklist, stored recovery overriding checklist startup, keep-and-quit, confirmed discard, empty clipboard, multibyte oversize, and NUL input. Offscreen-only test modes use private temporary fixture directories and synthetic clipboard data, never the live desktop clipboard. These are programmatic smoke tests, not physical input, compositor shortcut or installation acceptance.
 
 ## Hierarchical label navigator
 
