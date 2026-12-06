@@ -1133,7 +1133,7 @@ ApplicationWindow {
                 Label {
                     visible: window.sample.kind==="process_control"
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText
-                    text: window.sample.kind==="process_control" ? (window.sample.action==="terminate" ? (window.sample.state_observed ? "Process exit observed" : "Termination requested; exit not confirmed") : (window.sample.state_observed ? "Requested state observed" : "Signal accepted; resulting state not confirmed"))+" · PID "+window.sample.pid+". Re-inspect before another action." : ""
+                    text: window.sample.kind==="process_control" ? (window.sample.action==="terminate" ? (window.sample.state_observed ? "Process exit observed" : "Termination requested; exit not confirmed") : (window.sample.state_observed ? "Requested state observed" : "Signal accepted; resulting state not confirmed"))+" · PID "+window.sample.pid+(window.sample.audit_recorded ? " · Local receipt "+window.sample.receipt_id+" saved." : " · Receipt completion unavailable; local intent may be incomplete.")+". Re-inspect before another action." : ""
                     color: window.ink
                 }
                 ColumnLayout {
@@ -1179,7 +1179,7 @@ ApplicationWindow {
                         visible: !!window.pendingControl
                         Layout.fillWidth: true
                         Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; color: window.warning
-                            text: window.pendingControl ? "Confirm "+window.pendingControl.action+" for "+window.pendingControl.name+" (PID "+window.pendingControl.pid +"). "+(window.pendingControl.action==="terminate" ? "This sends a termination request that may close the application and lose unsaved work. There is no undo or automatic force termination. " : "")+"This affects one process, not its descendants. Only proceed if you recognize the workload." : "" }
+                            text: window.pendingControl ? "Confirm "+window.pendingControl.action+" for "+window.pendingControl.name+" (PID "+window.pendingControl.pid +"). "+(window.pendingControl.action==="terminate" ? "This sends a termination request that may close the application and lose unsaved work. There is no undo or automatic force termination. " : "")+"This affects one process, not its descendants. A minimal local action/time/outcome receipt is required; no target PID, name or token is stored. Only proceed if you recognize the workload." : "" }
                         CheckBox {
                             id: terminateAck
                             visible: !!window.pendingControl && window.pendingControl.action==="terminate"

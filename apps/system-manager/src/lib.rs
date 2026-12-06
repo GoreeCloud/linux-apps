@@ -1,4 +1,5 @@
 //! Linux telemetry and guarded unprivileged process control. No shell or privilege escalation.
+pub mod audit;
 pub mod autostart;
 mod capacity;
 pub mod clean;

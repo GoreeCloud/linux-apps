@@ -1,7 +1,7 @@
 use gc_system::collect;
 use std::process::ExitCode;
 
-const HELP: &str = "gc-system 0.1.0-dev.1\nLinux telemetry and guarded same-user process control (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system process control <pause|resume> <pid> <start_ticks> <control_token> --confirm --json\n  gc-system process control terminate <pid> <start_ticks> <terminate_token> --confirm-terminate --json\n  gc-system diagnose --json\n  gc-system services list --json\n  gc-system startup status --json\n  gc-system startup desktop --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system storage map /absolute/owned/directory --json\n  gc-system storage duplicates /absolute/owned/directory --json\n  gc-system packages summary --json\n  gc-system --version\n  gc-system --help";
+const HELP: &str = "gc-system 0.1.0-dev.1\nLinux telemetry and guarded same-user process control (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system process control <pause|resume> <pid> <start_ticks> <control_token> --confirm --json\n  gc-system process control terminate <pid> <start_ticks> <terminate_token> --confirm-terminate --json\n  gc-system audit summary --json\n  gc-system diagnose --json\n  gc-system services list --json\n  gc-system startup status --json\n  gc-system startup desktop --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system storage map /absolute/owned/directory --json\n  gc-system storage duplicates /absolute/owned/directory --json\n  gc-system packages summary --json\n  gc-system --version\n  gc-system --help";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -116,6 +116,21 @@ fn main() -> ExitCode {
         println!("{}", gc_system::packages::summary());
         return ExitCode::SUCCESS;
     }
+    if args.as_slice() == ["audit", "summary"] {
+        if !json {
+            return ExitCode::from(2);
+        }
+        return match gc_system::audit::summary() {
+            Ok(s) => {
+                println!("{s}");
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("Local operation receipts unavailable or unsafe.");
+                ExitCode::from(1)
+            }
+        };
+    }
     if args.as_slice() == ["diagnose"] {
         if !json {
             eprintln!("Diagnostics require --json.");
@@ -161,7 +176,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             None => {
-                eprintln!("Process control refused or unavailable. Re-inspect before retrying.");
+                eprintln!("Process control refused or unavailable (including local receipt storage). Re-inspect before retrying.");
                 ExitCode::from(1)
             }
         };

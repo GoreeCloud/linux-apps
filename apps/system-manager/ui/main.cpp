@@ -115,7 +115,9 @@ public:
                 kind!=expectedKind)) { finishError(); return; }
             if(current=="Packages" && !validPackageSummary(object)) { finishError(); return; }
             if(expectedKind=="process_control" &&
-               (object.size()!=7 || !object.value("signal_sent").isBool() ||
+               (object.size()!=9 || !object.value("audit_recorded").isBool() ||
+                !object.value("receipt_id").isDouble() || object.value("receipt_id").toInteger(-1)<0 ||
+                object.value("receipt_id").toInteger(-1)>=65536 || !object.value("signal_sent").isBool() ||
                 !object.value("signal_sent").toBool() || !object.value("state_observed").isBool() ||
                 !object.value("pid").isDouble() || !object.value("start_ticks").isDouble() ||
                 object.value("pid").toInteger()!=controlPid ||
@@ -233,7 +235,7 @@ private:
     QString current, expectedKind, message, binaryDir, controlAction;
     qint64 controlPid=0,controlStart=0;
     QVariantMap values;
-    void finishError(){ values.clear(); message=canceled ? "Scan canceled." : expectedKind=="process_control" ? "Action refused or outcome unavailable. Re-inspect the target before retrying." : "Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
+    void finishError(){ values.clear(); message=canceled ? "Scan canceled." : expectedKind=="process_control" ? "Action refused or outcome unavailable (including local receipt storage). Re-inspect before retrying." : "Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
 };
 int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);
