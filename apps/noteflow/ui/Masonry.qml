@@ -1,161 +1,151 @@
 import QtQuick
-import QtQuick.Controls
 
 Item {
-    id: root
-    NotePalette { id: noteColors }
-    property var notes: []
-    property bool uniformList: false
-    property int gap: 12
-    property int minimumWidth: 232
-    property color surface: "#FFFFFF"
-    property color foreground: "#202020"
-    property color subtle: "#525252"
-    property color outline: "#D2D2D2"
-    property bool interactive: true
+    id:root
+    NotePalette { id:noteColors }
+    property var notes:[]
+    property bool uniformList:false
+    property int gap:12
+    property int minimumWidth:232
+    property color surface:"#FFFFFF"
+    property color foreground:"#202020"
+    property color subtle:"#525252"
+    property color outline:"#D2D2D2"
+    property bool interactive:true
+    property real viewportTop:0
+    property real viewportHeight:height
+    property int overscan:280
+    property int columns:uniformList?1:Math.max(1,Math.floor((width+gap)/(minimumWidth+gap)))
+    property var positions:[]
+    property int layoutEpoch:0
     signal opened(var note)
-    property int columns: uniformList ? 1 : Math.max(1, Math.floor((width+gap)/(minimumWidth+gap)))
-    implicitHeight: 0
-    function schedule() { Qt.callLater(relayout) }
-    onWidthChanged: schedule()
-    onColumnsChanged: schedule()
-    onNotesChanged: schedule()
-    function relayout() {
+    implicitHeight:0
+    clip:true
+    // One native Text layout probe per section; no per-note heavyweight widget
+    // is needed to establish geometry. Full delegates are loaded near viewport.
+    Text {
+        id:probe
+        x:-100000
+        opacity:0
+        textFormat:Text.PlainText
+        wrapMode:Text.Wrap
+        elide:Text.ElideRight
+        Accessible.ignored:true
+    }
+    function measure(text,size,weight,lines,w,strike){
+        probe.width=Math.max(1,w);probe.font.pixelSize=size;probe.font.weight=weight
+        probe.font.strikeout=!!strike;probe.maximumLineCount=lines;probe.text=text
+        probe.forceLayout()
+        return Math.ceil(probe.contentHeight)
+    }
+    function tileHeight(n,w){
+        let parts=[]
+        let inner=Math.max(1,w-32)
+        if(n.title.length)parts.push(measure(n.title,16,Font.DemiBold,3,inner,false))
+        if(n.kind==="checklist"){
+            let h=0
+            for(let i=0;i<n.items.length;i++){
+                const item=n.items[i]
+                h+=Math.max(16,measure(item.text,14,Font.Normal,2,inner-24,item.checked))+(i===0?0:6)
+            }
+            parts.push(h)
+        }else if(n.body.length)parts.push(measure(n.body,14,Font.Normal,9,inner,false))
+        if(n.labels.length)parts.push(measure(n.labels.map(l=>"#"+l).join("  ·  "),12,Font.Normal,2,inner,false))
+        const footer=(n.pinned?"Pinned  ·  ":"")+(n.kind==="checklist"?n.checked_count+" / "+n.item_count+" complete":"Open note")
+        parts.push(measure(footer,12,Font.Normal,2,inner,false))
+        return 36+parts.reduce((a,b)=>a+b,0)+8*Math.max(0,parts.length-1)
+    }
+    function schedule(){Qt.callLater(relayout)}
+    onWidthChanged:schedule()
+    onColumnsChanged:schedule()
+    onNotesChanged:schedule()
+    Component.onCompleted:schedule()
+    function relayout(){
         if(width<=0)return
-        let heights=[]
-        for(let c=0;c<columns;c++)heights.push(0)
-        let w=(width-gap*(columns-1))/columns
-        for(let i=0;i<cards.count;i++){
-            const item=cards.itemAt(i)
-            if(!item)continue
+        const heights=Array(columns).fill(0)
+        const w=(width-gap*(columns-1))/columns
+        let result=[]
+        for(let i=0;i<notes.length;i++){
             let col=0
             for(let c=1;c<columns;c++)if(heights[c]<heights[col])col=c
-            item.width=w
-            item.x=col*(w+gap)
-            item.y=heights[col]
-            heights[col]+=item.implicitHeight+gap
+            const h=tileHeight(notes[i],w)
+            result.push({x:col*(w+gap),y:heights[col],w:w,h:h})
+            heights[col]+=h+gap
         }
+        positions=result
         implicitHeight=Math.max(0,Math.max.apply(null,heights)-gap)
+        layoutEpoch++
+    }
+    function loadedCount(){
+        let n=0
+        for(let i=0;i<slots.count;i++)if(slots.itemAt(i)&&slots.itemAt(i).tileItem)n++
+        return n
+    }
+    function focusLoadedNote(id){
+        for(let i=0;i<slots.count;i++){
+            const slot=slots.itemAt(i)
+            if(notes[i].id===id&&slot&&slot.tileItem){
+                slot.tileItem.forceActiveFocus(Qt.TabFocusReason)
+                return slot.tileItem.activeFocus
+            }
+        }
+        return false
+    }
+    function activeNoteId(){
+        for(let i=0;i<slots.count;i++){
+            const slot=slots.itemAt(i)
+            if(slot&&slot.tileItem&&slot.tileItem.activeFocus)return notes[i].id
+        }
+        return null
+    }
+    function loadedIds(){
+        let ids=[]
+        for(let i=0;i<slots.count;i++)if(slots.itemAt(i)&&slots.itemAt(i).tileItem)ids.push(notes[i].id)
+        return ids
     }
     function geometryValid(){
-        if(cards.count!==notes.length)return false
-        for(let i=0;i<cards.count;i++){
-            const a=cards.itemAt(i)
-            if(!a||a.x<0||a.y<0||a.x+a.width>width+0.1||a.height<=0||!Qt.colorEqual(a.background.color,noteColors.surface(a.modelData.color)))return false
-            for(let j=i+1;j<cards.count;j++){
-                const b=cards.itemAt(j)
-                if(a.x<b.x+b.width-0.1 && b.x<a.x+a.width-0.1 && a.y<b.y+b.height-0.1 && b.y<a.y+a.height-0.1)return false
+        if(positions.length!==notes.length||slots.count!==notes.length)return false
+        for(let i=0;i<positions.length;i++){
+            const a=positions[i]
+            if(a.x<0||a.y<0||a.x+a.w>width+0.1||a.h<=0)return false
+            const item=slots.itemAt(i).tileItem
+            if(item&&(!Qt.colorEqual(item.background.color,noteColors.surface(notes[i].color))||item.implicitHeight>a.h+1))return false
+            for(let j=i+1;j<positions.length;j++){
+                const b=positions[j]
+                if(a.x<b.x+b.w-0.1&&b.x<a.x+a.w-0.1&&a.y<b.y+b.h-0.1&&b.y<a.y+a.h-0.1)return false
             }
         }
         return true
     }
-    Repeater{
-        id:cards
+    Repeater {
+        id:slots
         model:root.notes
-        onItemAdded:root.schedule()
-        onItemRemoved:root.schedule()
-        delegate: AbstractButton{
-            id:tile
+        delegate:Item{
+            id:slot
+            required property int index
             required property var modelData
-            enabled:root.interactive
-            hoverEnabled:true
-            focusPolicy:Qt.StrongFocus
-            implicitHeight:content.implicitHeight+32
-            height:implicitHeight
-            onImplicitHeightChanged:root.schedule()
-            Accessible.name:modelData.title||"Untitled note"
-            Accessible.description:(modelData.kind==="checklist" ? modelData.checked_count+" of "+modelData.item_count+" completed. " : "")+modelData.body+(modelData.labels.length?" Labels: "+modelData.labels.join(", "):"")
-            property color noteInk:noteColors.ink(modelData.color)
-            onClicked:root.opened(modelData)
-            background:Rectangle{
-                radius:12
-                color:noteColors.surface(tile.modelData.color)
-                border.width:tile.activeFocus?2:1
-                border.color:tile.activeFocus?root.foreground:root.outline
-            }
-            contentItem:Column{
-                id:content
-                spacing:8
-                width:Math.max(1,tile.width-32)
-                Text {
-                    width:parent.width
-                    visible:text.length>0
-                    text:tile.modelData.title
-                    color:tile.noteInk
-                    font.pixelSize:16
-                    font.weight:Font.DemiBold
-                    textFormat:Text.PlainText
-                    wrapMode:Text.Wrap
-                    maximumLineCount:3
-                    elide:Text.ElideRight
-                }
-                Text{
-                    width:parent.width
-                    visible:tile.modelData.kind!=="checklist"&&text.length>0
-                    text:tile.modelData.body
-                    color:tile.noteInk
-                    textFormat:Text.PlainText
-                    font.pixelSize:14
-                    wrapMode:Text.Wrap
-                    maximumLineCount:9
-                    elide:Text.ElideRight
-                }
-                Column {
-                    width:parent.width
-                    spacing:6
-                    visible:tile.modelData.kind==="checklist"
-                    Repeater {
-                        model:tile.modelData.kind==="checklist"?tile.modelData.items:[]
-                        delegate: Row {
-                            required property var modelData
-                            width:parent.width
-                            spacing:8
-                            Rectangle {
-                                width:16;height:16;radius:4
-                                color:parent.modelData.checked?tile.noteInk:"transparent"
-                                border.color:tile.noteInk
-                                Text {
-                                    anchors.centerIn:parent
-                                    visible:parent.parent.modelData.checked
-                                    text:"✓";color:noteColors.surface(tile.modelData.color);font.pixelSize:12
-                                }
-                            }
-                            Text {
-                                width:Math.max(1,parent.width-24)
-                                text:parent.modelData.text
-                                textFormat:Text.PlainText
-                                color:tile.noteInk
-                                font.pixelSize:14
-                                font.strikeout:parent.modelData.checked
-                                wrapMode:Text.Wrap
-                                maximumLineCount:2
-                                elide:Text.ElideRight
-                            }
-                        }
-                    }
-                }
-                Text {
-                    width:parent.width
-                    visible:tile.modelData.labels.length>0
-                    text:tile.modelData.labels.map(l=>"#"+l).join("  ·  ")
-                    textFormat:Text.PlainText
-                    color:tile.noteInk
-                    font.pixelSize:12
-                    wrapMode:Text.Wrap
-                    maximumLineCount:2
-                    elide:Text.ElideRight
-                }
-                Text{
-                    width:parent.width
-                    text:(tile.modelData.pinned?"Pinned  ·  ":"")+
-                         (tile.modelData.kind==="checklist"?tile.modelData.checked_count+" / "+tile.modelData.item_count+" complete":"Open note")
-                    font.pixelSize:12
-                    color:tile.noteInk
-                    textFormat:Text.PlainText
-                    wrapMode:Text.Wrap
+            property var geometry:index<root.positions.length?root.positions[index]:null
+            property alias tileItem:loader.item
+            property bool heldFocus:false
+            x:geometry?geometry.x:0
+            y:geometry?geometry.y:0
+            width:geometry?geometry.w:0
+            height:geometry?geometry.h:0
+            Loader{
+                id:loader
+                anchors.fill:parent
+                active:slot.geometry!==null&&(root.uniformList||slot.heldFocus||
+                    (slot.y+slot.height>=root.viewportTop-root.overscan&&slot.y<=root.viewportTop+root.viewportHeight+root.overscan))
+                focus:true
+                sourceComponent:NoteTile{
+                    note:slot.modelData
+                    outline:root.outline
+                    focusInk:root.foreground
+                    enabled:root.interactive
+                    onOpened:function(n){root.opened(n)}
+                    onActiveFocusChanged:slot.heldFocus=activeFocus
                 }
             }
-            leftPadding:16;rightPadding:16;topPadding:16;bottomPadding:16
         }
     }
 }

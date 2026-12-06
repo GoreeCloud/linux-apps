@@ -27,3 +27,5 @@ Noteflow 0.1.0-dev.2 candidate adds transactional schema 2 migration, persistent
 Noteflow 0.1.0-dev.3 candidate adds schema 3, a generation-checked local editor recovery slot, 850 ms periodic draft checkpoints, startup recovery, explicit save/discard, save-as-copy and atomic note commit. Drafts are plaintext, not indexed, and do not auto-publish; no power-loss guarantee or production release.
 
 Noteflow 0.1.0-dev.4 candidate adds schema 4, normalized local many-to-many labels and implicit nested paths, label-aware drafts, label selection and combined phrase/label/type/color filters before result cap, label previews and CLI label list/set/filter. No new dependencies. Global label management, saved searches, paging/virtualization, full visual/accessibility and release remain open.
+
+Noteflow 0.1.0-dev.5 candidate adds keyset page API, 48-note desktop Previous/Next navigation, viewport-limited Qt Quick tiles with overscan and focused-tile retention, native measured masonry geometry, sequential page list and CLI page. Local synthetic scale benchmark passed; physical accessibility and full release qualification remain pending.
