@@ -1,7 +1,7 @@
 use gc_system::collect;
 use std::process::ExitCode;
 
-const HELP: &str = "gc-system 0.1.0-dev.1\nLinux telemetry and guarded same-user process control (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system process control <pause|resume> <pid> <start_ticks> <control_token> --confirm --json\n  gc-system diagnose --json\n  gc-system services list --json\n  gc-system startup status --json\n  gc-system startup desktop --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system storage map /absolute/owned/directory --json\n  gc-system storage duplicates /absolute/owned/directory --json\n  gc-system packages summary --json\n  gc-system --version\n  gc-system --help";
+const HELP: &str = "gc-system 0.1.0-dev.1\nLinux telemetry and guarded same-user process control (not Stable).\nUsage:\n  gc-system status [--json]\n  gc-system cpu status [--json]\n  gc-system memory status [--json]\n  gc-system cpu cores --json\n  gc-system memory pressure --json\n  gc-system process list --json\n  gc-system process tree --json\n  gc-system process inspect <pid> --json\n  gc-system process control <pause|resume> <pid> <start_ticks> <control_token> --confirm --json\n  gc-system process control terminate <pid> <start_ticks> <terminate_token> --confirm-terminate --json\n  gc-system diagnose --json\n  gc-system services list --json\n  gc-system startup status --json\n  gc-system startup desktop --json\n  gc-system storage list --json\n  gc-system clean preview --json\n  gc-system hardware status --json\n  gc-system network status --json\n  gc-system storage scan /absolute/owned/directory --json\n  gc-system storage map /absolute/owned/directory --json\n  gc-system storage duplicates /absolute/owned/directory --json\n  gc-system packages summary --json\n  gc-system --version\n  gc-system --help";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,14 +129,17 @@ fn main() -> ExitCode {
             None => ExitCode::from(1),
         };
     }
-    if let ["process", "control", action, pid, start, token, "--confirm"] = args
+    if let ["process", "control", action, pid, start, token, confirmation] = args
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
         .as_slice()
     {
         if !json
-            || !matches!(*action, "pause" | "resume")
+            || !matches!(
+                (*action, *confirmation),
+                ("pause" | "resume", "--confirm") | ("terminate", "--confirm-terminate")
+            )
             || !pid.bytes().all(|b| b.is_ascii_digit())
             || !start.bytes().all(|b| b.is_ascii_digit())
             || token.len() != 64

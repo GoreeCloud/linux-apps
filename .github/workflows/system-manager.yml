@@ -189,13 +189,15 @@ jobs:
               if v is not None and abs(v-t)>0.0001:
                   assert (r["state"]=="review") == (v>=t if r["comparison"]=="gte" else v<=t)
           p=run("process","inspect",str(os.getpid()))
-          assert p["control_action"] is None and p["control_token"] is None
+          assert p["control_action"] is None and p["control_token"] is None and p["terminate_token"] is None
           assert p["kind"]=="process_inspect" and p["pid"]==os.getpid() and p["operations_supported"] is False and p["threads"]>=1
-          assert set(p)=={"schema_version","kind","pid","ppid","start_ticks","name","state","threads","rss_bytes","swap_bytes","operations_supported","control_action","control_token"}
+          assert set(p)=={"schema_version","kind","pid","ppid","start_ticks","name","state","threads","rss_bytes","swap_bytes","operations_supported","control_action","control_token","terminate_token"}
           for args,code in [(["process","inspect","0","--json"],2),(["process","inspect","../1","--json"],2),(["process","inspect","4294967295","--json"],1),(["process","inspect",str(os.getpid())],2),(["process","terminate",str(os.getpid()),"--json"],2),(["diagnose"],2)]:
               assert subprocess.run([exe,*args],capture_output=True).returncode==code
           for args,code in [(["process","control","pause",str(os.getpid()),str(p["start_ticks"]),"0"*64,"--confirm","--json"],1),(["process","control","pause",str(os.getpid()),str(p["start_ticks"]),"0"*64,"--json"],2),(["process","control","kill",str(os.getpid()),str(p["start_ticks"]),"0"*64,"--confirm","--json"],2)]:
               assert subprocess.run([exe,*args],capture_output=True).returncode==code
+          for flag,code in [("--confirm",2),("--confirm-terminate",1)]:
+              assert subprocess.run([exe,"process","control","terminate",str(os.getpid()),str(p["start_ticks"]),"0"*64,flag,"--json"],capture_output=True).returncode==code
           print("Diagnostics and scoped process inspection passed")
           PY
       - name: Process hierarchy fixture and reconciliation
