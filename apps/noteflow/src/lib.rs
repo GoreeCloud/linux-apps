@@ -75,7 +75,7 @@ impl NoteKind {
         }
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Content {
     pub title: String,
@@ -89,6 +89,25 @@ pub struct Content {
     pub color: Option<NoteColor>,
 }
 impl Content {
+    // A recovery checkpoint may contain an incomplete note (including blank items).
+    // It must still satisfy the bounded, typed storage contract.
+    fn validate_draft(&self) -> Result<()> {
+        if self.title.len() > MAX_TITLE
+            || self.body.len() > MAX_BODY
+            || self.title.contains('\0')
+            || self.body.contains('\0')
+            || self.items.len() > MAX_ITEMS
+            || (self.kind == NoteKind::Text && !self.items.is_empty())
+            || (self.kind == NoteKind::Checklist && !self.body.is_empty())
+            || self
+                .items
+                .iter()
+                .any(|i| i.text.len() > MAX_ITEM_BYTES || i.text.contains(['\0', '\n', '\r']))
+        {
+            return Err(invalid("draft exceeds bounds or has invalid structure"));
+        }
+        Ok(())
+    }
     fn checked_body(&self) -> Result<String> {
         let body = match self.kind {
             NoteKind::Text => {
@@ -123,6 +142,42 @@ impl Content {
         validate(&self.title, &body)?;
         Ok(body)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DraftTarget {
+    pub id: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub target: Option<DraftTarget>,
+    pub content: Content,
+}
+impl Draft {
+    fn validate(&self) -> Result<()> {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.id <= 0 || t.revision <= 0)
+        {
+            return Err(invalid("invalid draft target"));
+        }
+        self.content.validate_draft()
+    }
+}
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DraftState {
+    pub generation: i64,
+    pub draft: Option<Draft>,
+}
+#[derive(Debug, Serialize)]
+pub struct DraftCommit {
+    pub generation: i64,
+    pub note: Note,
 }
 
 const LIMIT: i64 = 200;
@@ -267,12 +322,16 @@ impl Store {
             tx.execute_batch(include_str!("../migrations/001.sql"))?;
             tx.pragma_update(None, "application_id", APP_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=2).contains(&version) || id != APP_ID {
+        } else if !(1..=3).contains(&version) || id != APP_ID {
             return Err(invalid("unsupported or unrecognized database"));
         }
         if version < 2 {
             tx.execute_batch(include_str!("../migrations/002.sql"))?;
             tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("../migrations/003.sql"))?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit()?;
         Ok(Self(c))
@@ -286,20 +345,8 @@ impl Store {
         })
     }
     pub fn create_content(&self, content: &Content) -> Result<Note> {
-        let body = content.checked_body()?;
         let tx = self.0.unchecked_transaction()?;
-        let id: i64 = tx.query_row(
-            "INSERT INTO notes(title,body,kind,color) VALUES(?1,?2,?3,?4) RETURNING id",
-            params![
-                content.title,
-                body,
-                content.kind.as_str(),
-                content.color.clone().unwrap_or_default().as_str()
-            ],
-            |r| r.get(0),
-        )?;
-        replace_items(&tx, id, &content.items)?;
-        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note missing after create"))?;
+        let note = create_on(&tx, content)?;
         tx.commit()?;
         Ok(note)
     }
@@ -318,18 +365,56 @@ impl Store {
         )
     }
     pub fn update_content(&self, id: i64, revision: i64, content: &Content) -> Result<Note> {
-        let body = content.checked_body()?;
         let tx = self.0.unchecked_transaction()?;
-        let changed=tx.execute("UPDATE notes SET title=?1,body=?2,color=COALESCE(?3,color),revision=revision+1 WHERE id=?4 AND revision=?5 AND kind=?6 AND trashed=0",params![content.title,body,content.color.as_ref().map(NoteColor::as_str),id,revision,content.kind.as_str()])?;
-        if changed != 1 {
-            return Err(invalid(
-                "note missing, trashed, kind mismatch or revision conflict",
-            ));
-        }
-        replace_items(&tx, id, &content.items)?;
-        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note unavailable"))?;
+        let note = update_on(&tx, id, revision, content)?;
         tx.commit()?;
         Ok(note)
+    }
+    pub fn draft(&self) -> Result<DraftState> {
+        load_draft(&self.0)
+    }
+    pub fn checkpoint(&self, generation: i64, draft: &Draft) -> Result<DraftState> {
+        draft.validate()?;
+        let payload = serde_json::to_string(draft)?;
+        if payload.len() > 7_000_000 {
+            return Err(invalid("draft too large"));
+        }
+        let tx = self.0.unchecked_transaction()?;
+        let generation = advance_draft(&tx, generation, Some(&payload))?;
+        tx.commit()?;
+        Ok(DraftState {
+            generation,
+            draft: Some(draft.clone()),
+        })
+    }
+    pub fn discard_draft(&self, generation: i64) -> Result<DraftState> {
+        let tx = self.0.unchecked_transaction()?;
+        let generation = advance_draft(&tx, generation, None)?;
+        tx.commit()?;
+        Ok(DraftState {
+            generation,
+            draft: None,
+        })
+    }
+    /// Advance the recovery generation and write the note in one transaction.
+    /// A stale generation, stale target, invalid content, or failed commit leaves
+    /// the previous recovery checkpoint intact. No retry can duplicate a note
+    /// after a successful commit whose acknowledgement was lost.
+    pub fn commit_draft(
+        &self,
+        generation: i64,
+        draft: &Draft,
+        as_copy: bool,
+    ) -> Result<DraftCommit> {
+        draft.validate()?;
+        let tx = self.0.unchecked_transaction()?;
+        let generation = advance_draft(&tx, generation, None)?;
+        let note = match (&draft.target, as_copy) {
+            (Some(t), false) => update_on(&tx, t.id, t.revision, &draft.content)?,
+            _ => create_on(&tx, &draft.content)?,
+        };
+        tx.commit()?;
+        Ok(DraftCommit { generation, note })
     }
     pub fn color(&self, id: i64, revision: i64, color: &NoteColor) -> Result<Note> {
         let tx = self.0.unchecked_transaction()?;
@@ -449,4 +534,57 @@ fn replace_items(c: &Connection, id: i64, items: &[ChecklistItem]) -> Result<()>
         stmt.execute(params![id, pos as i64, item.text, item.checked])?;
     }
     Ok(())
+}
+
+fn load_draft(c: &Connection) -> Result<DraftState> {
+    let (generation, payload): (i64, Option<String>) = c.query_row(
+        "SELECT generation,payload FROM editor_draft WHERE slot=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let draft = payload
+        .map(|p| serde_json::from_str::<Draft>(&p))
+        .transpose()?;
+    if let Some(d) = &draft {
+        d.validate()?;
+    }
+    Ok(DraftState { generation, draft })
+}
+fn advance_draft(c: &Connection, generation: i64, payload: Option<&str>) -> Result<i64> {
+    if !(0..9_007_199_254_740_991).contains(&generation) {
+        return Err(invalid("invalid draft generation"));
+    }
+    if c.execute(
+        "UPDATE editor_draft SET generation=generation+1,payload=?1 WHERE slot=1 AND generation=?2",
+        params![payload, generation],
+    )? != 1
+    {
+        return Err(invalid(
+            "draft changed in another session; reopen before replacing it",
+        ));
+    }
+    Ok(generation + 1)
+}
+fn create_on(c: &Connection, content: &Content) -> Result<Note> {
+    let body = content.checked_body()?;
+    let id: i64 = c.query_row(
+        "INSERT INTO notes(title,body,kind,color) VALUES(?1,?2,?3,?4) RETURNING id",
+        params![
+            content.title,
+            body,
+            content.kind.as_str(),
+            content.color.clone().unwrap_or_default().as_str()
+        ],
+        |r| r.get(0),
+    )?;
+    replace_items(c, id, &content.items)?;
+    get_note(c, id)?.ok_or_else(|| invalid("note missing after create"))
+}
+fn update_on(c: &Connection, id: i64, revision: i64, content: &Content) -> Result<Note> {
+    let body = content.checked_body()?;
+    if c.execute("UPDATE notes SET title=?1,body=?2,color=COALESCE(?3,color),revision=revision+1 WHERE id=?4 AND revision=?5 AND kind=?6 AND trashed=0",params![content.title,body,content.color.as_ref().map(NoteColor::as_str),id,revision,content.kind.as_str()])?!=1{
+        return Err(invalid("note missing, trashed, kind mismatch or revision conflict"));
+    }
+    replace_items(c, id, &content.items)?;
+    get_note(c, id)?.ok_or_else(|| invalid("note unavailable"))
 }

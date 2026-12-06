@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 use noteflow::{
-    ChecklistItem, Content, MAX_BODY, NoteColor, NoteKind, Result, Store, default_directory,
+    ChecklistItem, Content, Draft, MAX_BODY, NoteColor, NoteKind, Result, Store, default_directory,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -42,6 +42,20 @@ fn number(s: &str) -> Result<i64> {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    DraftLoad,
+    DraftCheckpoint {
+        generation: i64,
+        draft: Draft,
+    },
+    DraftDiscard {
+        generation: i64,
+    },
+    DraftCommit {
+        generation: i64,
+        draft: Draft,
+        #[serde(default)]
+        as_copy: bool,
+    },
     List {
         view: String,
     },
@@ -91,6 +105,16 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| "invalid local request")?;
     let store = Store::open(&dir)?;
     match request {
+        Request::DraftLoad => output(&store.draft()?),
+        Request::DraftCheckpoint { generation, draft } => {
+            output(&store.checkpoint(generation, &draft)?)
+        }
+        Request::DraftDiscard { generation } => output(&store.discard_draft(generation)?),
+        Request::DraftCommit {
+            generation,
+            draft,
+            as_copy,
+        } => output(&store.commit_draft(generation, &draft, as_copy)?),
         Request::List { view } => output(&store.summaries(&view)?),
         Request::Search { query } => output(&store.search_summaries(&query)?),
         Request::Show { id } => output(&store.get(id)?.ok_or("note not found")?),
@@ -176,6 +200,7 @@ fn run() -> Result<()> {
             _,
         ]
         | ["search", _]
+        | ["draft", "show"]
         | ["database", "check"] => {}
         _ => return Err("invalid command; use --help".into()),
     }
@@ -200,6 +225,7 @@ fn run() -> Result<()> {
         ["note", "list", view] => output(&s.list(view)?),
         ["note", action, id, rev] => output(&s.state(number(id)?, number(rev)?, action)?),
         ["search", q] => output(&s.search(q)?),
+        ["draft", "show"] => output(&s.draft()?),
         ["database", "check"] => {
             s.check()?;
             output(&serde_json::json!({"status":"ok"}))

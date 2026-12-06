@@ -35,7 +35,7 @@ public:
         connect(&child_, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,[this](int code,QProcess::ExitStatus status){
             output_+=child_.readAllStandardOutput();
             if(!reason_.isEmpty()) {finish(false,reason_);return;}
-            if(code!=0 || status!=QProcess::NormalExit){finish(false,"Local operation failed. Refresh if a write may have completed; draft retained.");return;}
+            if(code!=0 || status!=QProcess::NormalExit){finish(false,"Local operation failed. A write may have completed; reopen to reconcile before retrying.");return;}
             if(output_.size()>8*1024*1024){finish(false,"Local response exceeded limit.");return;}
             QJsonParseError error;
             auto doc=QJsonDocument::fromJson(output_,&error);
@@ -48,7 +48,7 @@ public:
     Q_INVOKABLE bool request(const QVariantMap &request) {
         if(busy_ || child_.state()!=QProcess::NotRunning) return false;
         const auto action=request.value("action").toString();
-        const QStringList allowed={"list","search","show","create","edit","state"};
+        const QStringList allowed={"list","search","show","create","edit","state","draft_load","draft_checkpoint","draft_discard","draft_commit"};
         if(!allowed.contains(action))return false;
         const auto binary=QCoreApplication::applicationDirPath()+"/noteflow";
         QFileInfo info(binary);

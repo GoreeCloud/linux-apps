@@ -1,6 +1,6 @@
 [package]
 name = "noteflow"
-version = "0.1.0-dev.2"
+version = "0.1.0-dev.3"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"

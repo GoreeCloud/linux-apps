@@ -192,7 +192,7 @@ fn schema_one_migrates_without_losing_notes_or_fts() {
     let version: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     drop(c);
     assert_eq!(f.store().get(1).unwrap(), Some(n));
 }
@@ -368,4 +368,203 @@ fn cli_checklist_and_color_roundtrip() {
     let hits: serde_json::Value = serde_json::from_slice(&search.stdout).unwrap();
     assert_eq!(hits.as_array().unwrap().len(), 1);
     assert_eq!(hits[0]["id"], n["id"]);
+}
+
+fn text_draft(title: &str, body: &str, target: Option<noteflow::DraftTarget>) -> noteflow::Draft {
+    noteflow::Draft {
+        target,
+        content: noteflow::Content {
+            title: title.into(),
+            body: body.into(),
+            ..Default::default()
+        },
+    }
+}
+#[test]
+fn draft_checkpoint_reopens_without_publishing() {
+    let f = Fixture::new();
+    let s = f.store();
+    assert_eq!(s.draft().unwrap().generation, 0);
+    let d = text_draft("Unfinished", "partial", None);
+    let saved = s.checkpoint(0, &d).unwrap();
+    assert_eq!(saved.generation, 1);
+    assert!(s.list("active").unwrap().is_empty());
+    assert!(s.search("partial").unwrap().is_empty());
+    drop(s);
+    assert_eq!(f.store().draft().unwrap(), saved);
+}
+#[test]
+fn draft_generation_blocks_other_session_and_stale_discard() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let x = text_draft("A", "first", None);
+    let y = text_draft("B", "second", None);
+    let saved = a.checkpoint(0, &x).unwrap();
+    assert!(b.checkpoint(0, &y).is_err());
+    assert!(b.discard_draft(0).is_err());
+    assert!(b.commit_draft(0, &y, false).is_err());
+    assert_eq!(b.draft().unwrap(), saved);
+    let cleared = a.discard_draft(1).unwrap();
+    assert_eq!(cleared.generation, 2);
+    assert!(cleared.draft.is_none());
+    assert!(b.checkpoint(1, &y).is_err());
+}
+#[test]
+fn draft_commit_is_atomic_and_replay_safe() {
+    let f = Fixture::new();
+    let a = f.store();
+    let d = text_draft("New", "once", None);
+    a.checkpoint(0, &d).unwrap();
+    let c = a.commit_draft(1, &d, false).unwrap();
+    assert_eq!(c.generation, 2);
+    assert_eq!(a.draft().unwrap().generation, 2);
+    assert!(a.draft().unwrap().draft.is_none());
+    assert!(a.commit_draft(1, &d, false).is_err());
+    assert_eq!(a.list("active").unwrap().len(), 1);
+    assert_eq!(a.search("once").unwrap()[0], c.note);
+}
+#[test]
+fn stale_note_conflict_preserves_recovery_and_copy() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let n = a.create("A", "original").unwrap();
+    let d = text_draft(
+        "A",
+        "draft",
+        Some(noteflow::DraftTarget {
+            id: n.id,
+            revision: n.revision,
+        }),
+    );
+    let saved = a.checkpoint(0, &d).unwrap();
+    let external = b.update(n.id, n.revision, "A", "external edit").unwrap();
+    assert!(a.commit_draft(saved.generation, &d, false).is_err());
+    assert_eq!(a.draft().unwrap(), saved);
+    assert_eq!(a.get(n.id).unwrap().unwrap(), external);
+    let copy = a.commit_draft(saved.generation, &d, true).unwrap();
+    assert_ne!(copy.note.id, n.id);
+    assert_eq!(copy.note.body, "draft");
+    assert_eq!(a.get(n.id).unwrap().unwrap(), external);
+}
+#[test]
+fn incomplete_checklist_draft_recovers_and_invalid_commit_rolls_back() {
+    use noteflow::{Content, Draft, NoteColor, NoteKind};
+    let f = Fixture::new();
+    let a = f.store();
+    let mut d = Draft {
+        target: None,
+        content: Content {
+            title: "List".into(),
+            kind: NoteKind::Checklist,
+            color: Some(NoteColor::Moss),
+            items: vec![item("Done", true), item("", false)],
+            ..Default::default()
+        },
+    };
+    let saved = a.checkpoint(0, &d).unwrap();
+    assert!(a.commit_draft(1, &d, false).is_err());
+    assert_eq!(a.draft().unwrap(), saved);
+    d.content.items[1].text = "Next".into();
+    let c = a.commit_draft(1, &d, false).unwrap();
+    assert_eq!(c.note.items, d.content.items);
+    assert_eq!(c.note.color, "moss");
+    assert_eq!(c.note.checked_count, 1);
+}
+#[test]
+fn draft_bounds_and_target_validation() {
+    let f = Fixture::new();
+    let a = f.store();
+    let d = text_draft("A", &"x".repeat(noteflow::MAX_BODY + 1), None);
+    assert!(a.checkpoint(0, &d).is_err());
+    let d = text_draft(
+        "A",
+        "bad",
+        Some(noteflow::DraftTarget { id: 0, revision: 1 }),
+    );
+    assert!(a.checkpoint(0, &d).is_err());
+    assert_eq!(a.draft().unwrap().generation, 0);
+}
+#[test]
+fn schema_two_migration_preserves_checklists_and_initializes_recovery() {
+    let f = Fixture::new();
+    fs::DirBuilder::new().mode(0o700).create(&f.0).unwrap();
+    let db = f.0.join("noteflow.db");
+    let _file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&db)
+        .unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    c.execute("INSERT INTO notes(title,body,kind,color,revision) VALUES('List','Coffee','checklist','iris',5)",[]).unwrap();
+    c.execute("INSERT INTO checklist_items VALUES(1,0,'Coffee',1)", [])
+        .unwrap();
+    c.pragma_update(None, "application_id", 0x4e46574c).unwrap();
+    c.pragma_update(None, "user_version", 2).unwrap();
+    drop(c);
+    let a = f.store();
+    let n = a.get(1).unwrap().unwrap();
+    assert_eq!(n.revision, 5);
+    assert_eq!(n.items, vec![item("Coffee", true)]);
+    assert_eq!(n.color, "iris");
+    assert_eq!(a.search("coffee").unwrap()[0], n);
+    assert_eq!(a.draft().unwrap().generation, 0);
+    assert!(a.draft().unwrap().draft.is_none());
+}
+
+#[test]
+fn draft_protocol_across_processes() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let run = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let req = r#"{"action":"draft_checkpoint","generation":0,"draft":{"target":null,"content":{"title":"Draft","body":"Only local recovery"}}}"#;
+    let first = run(&["ui-request"], req);
+    assert!(first.status.success());
+    let saved: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let reopened = run(&["draft", "show"], "");
+    assert!(reopened.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&reopened.stdout).unwrap(),
+        saved
+    );
+    let commit = r#"{"action":"draft_commit","generation":1,"draft":{"target":null,"content":{"title":"Draft","body":"Only local recovery"}}}"#;
+    assert!(run(&["ui-request"], commit).status.success());
+    assert!(!run(&["ui-request"], commit).status.success());
+    let list = run(&["note", "list"], "");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&list.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let cleared = run(&["draft", "show"], "");
+    let state: serde_json::Value = serde_json::from_slice(&cleared.stdout).unwrap();
+    assert_eq!(state["generation"], 2);
+    assert!(state["draft"].is_null());
 }
