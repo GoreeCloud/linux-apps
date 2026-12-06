@@ -192,7 +192,7 @@ fn schema_one_migrates_without_losing_notes_or_fts() {
     let version: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     drop(c);
     assert_eq!(f.store().get(1).unwrap(), Some(n));
 }
@@ -567,4 +567,254 @@ fn draft_protocol_across_processes() {
     let state: serde_json::Value = serde_json::from_slice(&cleared.stdout).unwrap();
     assert_eq!(state["generation"], 2);
     assert!(state["draft"].is_null());
+}
+
+fn paths(values: &[&str]) -> Vec<String> {
+    values.iter().map(|v| v.to_string()).collect()
+}
+fn filter(view: &str) -> noteflow::NoteFilter {
+    noteflow::NoteFilter {
+        view: view.into(),
+        query: None,
+        label: None,
+        kind: None,
+        color: None,
+    }
+}
+#[test]
+fn labels_normalize_deduplicate_and_survive_ordinary_edits() {
+    use noteflow::Content;
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s
+        .create_content(&Content {
+            title: "Note".into(),
+            body: "Coffee".into(),
+            labels: Some(paths(&[" Work / Projects ", "Ideas", "Work/Projects"])),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(n.labels, paths(&["Ideas", "Work/Projects"]));
+    let changed = s.update(n.id, n.revision, "Note", "Tea").unwrap();
+    assert_eq!(changed.labels, n.labels);
+    assert_eq!(s.search("Tea").unwrap()[0].labels, n.labels);
+    let cleared = s.set_labels(n.id, changed.revision, &[]).unwrap();
+    assert!(cleared.labels.is_empty());
+    assert!(s.labels().unwrap().is_empty());
+}
+#[test]
+fn nested_labels_and_combined_filters_match_before_limit() {
+    use noteflow::{Content, NoteColor, NoteKind};
+    let f = Fixture::new();
+    let s = f.store();
+    let wanted = s
+        .create_content(&Content {
+            title: "Target".into(),
+            kind: NoteKind::Checklist,
+            color: Some(NoteColor::Moss),
+            items: vec![item("Buy coffee", false)],
+            labels: Some(paths(&["Work/Projects/Alpha", "Shopping"])),
+            ..Default::default()
+        })
+        .unwrap();
+    for path in ["Workplace", "work/Projects", "Work/Other"] {
+        s.create_content(&Content {
+            title: path.into(),
+            body: "Buy coffee".into(),
+            labels: Some(paths(&[path])),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    for i in 0..205 {
+        s.create(&format!("Other {i}"), "Buy coffee").unwrap();
+    }
+    let mut f = filter("active");
+    f.label = Some("Work".into());
+    let matches = s.filtered(&f, true).unwrap();
+    assert_eq!(matches.len(), 2);
+    assert!(matches.iter().any(|n| n.id == wanted.id));
+    f.query = Some("coffee".into());
+    f.kind = Some(NoteKind::Checklist);
+    f.color = Some(NoteColor::Moss);
+    assert_eq!(s.filtered(&f, true).unwrap()[0].id, wanted.id);
+    assert_eq!(s.filtered(&f, true).unwrap().len(), 1);
+    f.label = Some("Work/Projects/Alpha".into());
+    assert_eq!(s.filtered(&f, false).unwrap(), vec![wanted]);
+    f.label = Some("Work/Projects/Other".into());
+    assert!(s.filtered(&f, true).unwrap().is_empty());
+    f.label = Some("Work".into());
+    f.query = Some("coffee OR absent".into());
+    assert!(s.filtered(&f, true).unwrap().is_empty());
+}
+#[test]
+fn invalid_labels_and_stale_edits_are_atomic() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let n = a.create("Title", "Original").unwrap();
+    let updated = b
+        .set_labels(n.id, n.revision, &paths(&["Work/Project"]))
+        .unwrap();
+    assert!(a.set_labels(n.id, n.revision, &paths(&["Other"])).is_err());
+    for invalid in [
+        "",
+        "Work//Bad",
+        "/Work",
+        "Work/",
+        "Work/../Bad",
+        "Work/a/b/c/d",
+        "Name,split",
+        "Line\nbreak",
+    ] {
+        assert!(
+            a.set_labels(n.id, updated.revision, &paths(&[invalid]))
+                .is_err()
+        );
+    }
+    assert!(
+        a.set_labels(n.id, updated.revision, &["x".repeat(81)])
+            .is_err()
+    );
+    assert!(
+        a.set_labels(n.id, updated.revision, &vec!["Label".into(); 17])
+            .is_err()
+    );
+    assert_eq!(a.get(n.id).unwrap().unwrap(), updated);
+}
+#[test]
+fn label_catalog_and_filters_respect_archive_and_trash() {
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s.create("A", "body").unwrap();
+    let n = s
+        .set_labels(n.id, n.revision, &paths(&["Work/One"]))
+        .unwrap();
+    let n = s.state(n.id, n.revision, "archive").unwrap();
+    let mut q = filter("active");
+    q.label = Some("Work".into());
+    assert!(s.filtered(&q, true).unwrap().is_empty());
+    q.view = "archive".into();
+    assert_eq!(s.filtered(&q, false).unwrap(), vec![n]);
+    assert_eq!(s.labels().unwrap()[0].count, 1);
+    let n = s.get(1).unwrap().unwrap();
+    let n = s.state(n.id, n.revision, "trash").unwrap();
+    assert!(s.labels().unwrap().is_empty());
+    q.view = "trash".into();
+    assert_eq!(s.filtered(&q, false).unwrap(), vec![n]);
+    let n = s.get(1).unwrap().unwrap();
+    let n = s.state(n.id, n.revision, "restore").unwrap();
+    assert_eq!(n.labels, paths(&["Work/One"]));
+}
+#[test]
+fn recovery_keeps_label_edits_and_rejects_invalid_publication() {
+    let f = Fixture::new();
+    let s = f.store();
+    let mut d = text_draft("New", "Body", None);
+    d.content.labels = Some(paths(&["Ideas/"]));
+    let checkpoint = s.checkpoint(0, &d).unwrap();
+    assert!(s.commit_draft(1, &d, false).is_err());
+    assert_eq!(s.draft().unwrap(), checkpoint);
+    d.content.labels = Some(paths(&["Ideas/Local"]));
+    let saved = s.checkpoint(1, &d).unwrap();
+    drop(s);
+    let s = f.store();
+    assert_eq!(s.draft().unwrap(), saved);
+    let committed = s.commit_draft(2, &d, false).unwrap();
+    assert_eq!(committed.note.labels, paths(&["Ideas/Local"]));
+}
+#[test]
+fn schema_three_migration_preserves_draft_and_notes() {
+    let f = Fixture::new();
+    fs::DirBuilder::new().mode(0o700).create(&f.0).unwrap();
+    let db = f.0.join("noteflow.db");
+    let _file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&db)
+        .unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/003.sql"))
+        .unwrap();
+    c.execute(
+        "INSERT INTO notes(title,body,revision,color) VALUES('Original','Keep content',7,'iris')",
+        [],
+    )
+    .unwrap();
+    c.execute("UPDATE editor_draft SET generation=5,payload=?1 WHERE slot=1",[r#"{"target":{"id":1,"revision":7},"content":{"title":"Draft","body":"Unpublished","kind":"text","items":[],"color":"iris"}}"#]).unwrap();
+    c.pragma_update(None, "application_id", 0x4e46574c).unwrap();
+    c.pragma_update(None, "user_version", 3).unwrap();
+    drop(c);
+    let s = f.store();
+    let n = s.get(1).unwrap().unwrap();
+    assert_eq!(n.revision, 7);
+    assert_eq!(n.body, "Keep content");
+    assert!(n.labels.is_empty());
+    let d = s.draft().unwrap();
+    assert_eq!(d.generation, 5);
+    let d = d.draft.unwrap();
+    assert_eq!(d.content.body, "Unpublished");
+    assert!(d.content.labels.is_none());
+    assert_eq!(s.search("content").unwrap()[0], n);
+    let n = s.commit_draft(5, &d, false).unwrap().note;
+    assert_eq!(n.body, "Unpublished");
+    assert!(n.labels.is_empty());
+}
+
+#[test]
+fn cli_label_assignment_catalog_and_filter() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let run = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let r = run(&["note", "create", "Synthetic"], "Coffee plan");
+    assert!(r.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let id = n["id"].as_i64().unwrap().to_string();
+    let rev = n["revision"].as_i64().unwrap().to_string();
+    let r = run(&["label", "set", &id, &rev], r#"["Work/Projects","Ideas"]"#);
+    assert!(r.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(n["labels"], serde_json::json!(["Ideas", "Work/Projects"]));
+    assert!(
+        !run(&["label", "set", &id, &rev], r#"["Stale"]"#)
+            .status
+            .success()
+    );
+    let r = run(&["label", "list"], "");
+    assert!(r.status.success());
+    let labels: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(
+        labels,
+        serde_json::json!([{"path":"Ideas","count":1},{"path":"Work/Projects","count":1}])
+    );
+    let r = run(
+        &["filter"],
+        r#"{"view":"active","label":"Work","query":"coffee","kind":"text","color":"neutral"}"#,
+    );
+    assert!(r.status.success());
+    let hits: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(hits, serde_json::json!([n]));
 }

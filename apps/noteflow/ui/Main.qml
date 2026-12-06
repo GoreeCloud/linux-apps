@@ -18,6 +18,23 @@ ApplicationWindow {
     property string view:"active"
     property string appliedQuery:""
     property string pendingQuery:""
+    property var labelCatalog:[]
+    property bool appliedFilters:false
+    property bool pendingFilters:false
+    function enteredLabels(){
+        return labelEditor.text.split(",").map(x=>x.trim()).filter(x=>x.length>0).sort()
+    }
+    function labelKey(values){
+        return JSON.stringify((values||[]).slice().sort())
+    }
+    function resetFilters(){
+        search.text="";labelFilter.text="";kindFilter.currentIndex=0;colorFilter.currentIndex=0
+    }
+    function filterRequest(){
+        return {view:view,query:search.text.trim()||null,label:labelFilter.text.trim()||null,
+            kind:kindFilter.currentIndex===0?null:kindFilter.currentIndex===1?"text":"checklist",
+            color:colorFilter.currentIndex===0?null:notePalette.names[colorFilter.currentIndex-1]}
+    }
     property bool listMode:false
     property string status:"Loading local notes…"
     property var editing:null
@@ -34,7 +51,7 @@ ApplicationWindow {
         return {target:editing?{id:editing.id,revision:editing.revision}:null,
             content:{title:titleField.text,body:noteKind==="text"?bodyField.text:"",
             kind:noteKind,items:noteKind==="checklist"?checklistItems():[],
-            color:notePalette.names[colorChoice.currentIndex]}}
+            color:notePalette.names[colorChoice.currentIndex],labels:enteredLabels()}}
     }
     function snapshotKey(d){return JSON.stringify(d)}
     function acceptDraftState(result){
@@ -45,9 +62,10 @@ ApplicationWindow {
         recovered=true
         const c=d.content
         editing=d.target?{id:d.target.id,revision:d.target.revision,title:c.title,body:c.body,
-            kind:c.kind,color:c.color||"neutral",items:c.items,trashed:false}:null
+            kind:c.kind,color:c.color||"neutral",items:c.items,labels:c.labels||[],trashed:false}:null
         noteKind=c.kind;titleField.text=c.title;bodyField.text=c.kind==="text"?c.body:""
         colorChoice.currentIndex=notePalette.index(c.color||"neutral")
+        labelEditor.text=(c.labels||[]).join(", ")
         listItems.clear()
         for(const item of c.items)listItems.append({itemText:item.text,done:item.checked})
         changedItems();editor.open();titleField.forceActiveFocus()
@@ -102,9 +120,9 @@ ApplicationWindow {
     }
     property bool canSave: editorWritable && (noteKind==="checklist" ? (itemVersion>=0&&checklistValid()) : titleField.text.trim().length>0||bodyField.text.trim().length>0)
     property bool dirty: editor.visible && (recovered || (editing ?
-        titleField.text!==editing.title || notePalette.names[colorChoice.currentIndex]!==editing.color ||
+        titleField.text!==editing.title || notePalette.names[colorChoice.currentIndex]!==editing.color || labelKey(enteredLabels())!==labelKey(editing.labels) ||
             (noteKind==="checklist" ? (itemVersion>=0&&!sameItems()) : bodyField.text!==editing.body)
-        : titleField.text.length>0 || bodyField.text.length>0 || colorChoice.currentIndex!==0 ||
+        : titleField.text.length>0 || bodyField.text.length>0 || colorChoice.currentIndex!==0 || labelEditor.text.trim().length>0 ||
             (noteKind==="checklist"&&itemVersion>=0&&checklistItems().some(i=>i.text.length>0||i.checked))))
     property int testStep:0
     property var testNote:null
@@ -115,16 +133,17 @@ ApplicationWindow {
     }
     function refresh(){
         if(!draftReady)return
-        pendingQuery=view==="active"?search.text.trim():""
-        if(pendingQuery.length>0)send({action:"search",query:pendingQuery})
-        else send({action:"list",view:view})
+        const filter=filterRequest()
+        pendingQuery=filter.query||""
+        pendingFilters=!!(filter.query||filter.label||filter.kind||filter.color)
+        send({action:"filter",filter:filter})
     }
     function openNote(n){if(!draftReady||draftPresent)return;send({action:"show",id:n.id})}
     function newNote(kind){
         if(!draftReady||draftPresent||editor.visible)return
         recovered=false;recoveryBlocked=false;acknowledgedSnapshot=""
         editing=null;noteKind=kind||"text";titleField.text="";bodyField.text=""
-        colorChoice.currentIndex=0;listItems.clear()
+        colorChoice.currentIndex=0;labelEditor.text="";listItems.clear()
         if(noteKind==="checklist")listItems.append({itemText:"",done:false})
         changedItems();status="New local "+(noteKind==="checklist"?"checklist":"note")
         editor.open();titleField.forceActiveFocus()
@@ -134,6 +153,7 @@ ApplicationWindow {
         editing=n;noteKind=n.kind;titleField.text=n.title
         bodyField.text=n.kind==="text"?n.body:""
         colorChoice.currentIndex=notePalette.index(n.color)
+        labelEditor.text=(n.labels||[]).join(", ")
         listItems.clear()
         for(const item of n.items)listItems.append({itemText:item.text,done:item.checked})
         changedItems();editor.open();titleField.forceActiveFocus()
@@ -143,7 +163,7 @@ ApplicationWindow {
         checkpoint("commit",asCopy)
     }
     function selectView(v){
-        view=v;search.text="";appliedQuery="";notes=[];refresh()
+        view=v;resetFilters();appliedQuery="";appliedFilters=false;notes=[];refresh()
     }
     onClosing:function(close){
         if(localBridge.busy||editor.visible){close.accepted=false;status="Finish the local operation, save, keep draft and quit, or discard."}
@@ -166,7 +186,7 @@ ApplicationWindow {
                 if(selfTest&&testStep===40){
                     if(!result.draft||result.draft.content.body!=="Unpublished recovery text"){Qt.exit(18);return}
                     recoverDraft(result.draft)
-                    if(bodyField.text!=="Unpublished recovery text"||!draftPresent){Qt.exit(19);return}
+                    if(bodyField.text!=="Unpublished recovery text"||labelEditor.text!=="Ideas/Local"||!draftPresent){Qt.exit(19);return}
                     testStep=41;discardEditor();return
                 }
                 if(result.draft)recoverDraft(result.draft)
@@ -217,13 +237,13 @@ ApplicationWindow {
                 if(testStep===6){editor.close();testStep=7;send({action:"search",query:"tea"});return}
                 if(testStep===7){
                     if(result.length!==1||result[0].body!=="Updated tea note"||result[0].color!=="iris"){Qt.exit(7);return}
-                    newNote("checklist");titleField.text="Synthetic checklist";colorChoice.currentIndex=4
+                    newNote("checklist");titleField.text="Synthetic checklist";colorChoice.currentIndex=4;labelEditor.text="Work/Projects, Shopping"
                     listItems.setProperty(0,"itemText","Purchase beans")
                     listItems.append({itemText:"Review agenda",done:false});changedItems()
                     testStep=30;save();return
                 }
                 if(testStep===30){
-                    if(result.kind!=="checklist"||result.color!=="moss"||result.item_count!==2||result.checked_count!==0){Qt.exit(11);return}
+                    if(result.kind!=="checklist"||result.color!=="moss"||result.item_count!==2||result.checked_count!==0||result.labels.join(",")!=="Shopping,Work/Projects"){Qt.exit(11);return}
                     testChecklist=result;editor.close();testStep=31;send({action:"show",id:result.id});return
                 }
                 if(testStep===31){
@@ -247,17 +267,30 @@ ApplicationWindow {
                 }
                 if(testStep===42){
                     if(result.length!==5||draftPresent){Qt.exit(20);return}
-                    console.log("Noteflow desktop self-test passed: five persisted notes, responsive masonry, colors, checklists, atomic draft commit and recovery/discard.")
+                    labelFilter.text="Work";search.text="beans";kindFilter.currentIndex=2;colorFilter.currentIndex=5
+                    testStep=43;refresh();return
+                }
+                if(testStep===43){
+                    if(result.notes.length!==1||result.notes[0].id!==testChecklist.id||result.labels.length!==2){Qt.exit(21);return}
+                    notes=result.notes;labelCatalog=result.labels
+                    testStep=44;labelFilter.text="Work/Other";refresh();return
+                }
+                if(testStep===44){
+                    if(result.notes.length!==0){Qt.exit(22);return}
+                    console.log("Noteflow desktop self-test passed: five persisted notes, masonry, draft recovery, nested label paths and combined filtering.")
                     Qt.exit(0);return
                 }
             }
-            if(action==="list"||action==="search"){
+            if(action==="filter"){
+                notes=result.notes;labelCatalog=result.labels;appliedQuery=pendingQuery;appliedFilters=pendingFilters
+                status=notes.length===200?"Showing first 200 results · local only":"Stored locally · "+notes.length+" matching notes"
+            }else if(action==="list"||action==="search"){
                 notes=result;appliedQuery=pendingQuery;status=notes.length===200?"Showing first 200 notes · local only":"Stored locally · "+notes.length+" notes"
             }else if(action==="show"){
                 status="Opened locally";loadEditor(result)
             }else{
                 if(editor.visible)editor.close()
-                if(action==="create"){view="active";search.text="";appliedQuery="";notes=[]}
+                if(action==="create"){view="active";resetFilters();appliedQuery="";appliedFilters=false;notes=[]}
                 status="Saved locally";refresh()
             }
         }
@@ -280,7 +313,7 @@ ApplicationWindow {
         id:finalGeometry;interval:300
         onTriggered:{
             if(!pinned.geometryValid()||!recent.geometryValid()||recent.notes.length!==4){Qt.exit(17);return}
-            newNote("text");titleField.text="Recovered test";bodyField.text="Unpublished recovery text"
+            newNote("text");titleField.text="Recovered test";bodyField.text="Unpublished recovery text";labelEditor.text="Ideas/Local"
             testStep=39
         }
     }
@@ -304,13 +337,50 @@ ApplicationWindow {
         RowLayout{
             Layout.fillWidth:true;spacing:8
             TextField{
-                id:search;Layout.fillWidth:true;placeholderText:"Search notes · Enter to apply";enabled:draftReady&&view==="active"&&!localBridge.busy
+                id:search;Layout.fillWidth:true;placeholderText:"Search notes · Enter to apply";enabled:draftReady&&!localBridge.busy
                 onAccepted:win.refresh()
                 Accessible.name:"Search notes"
             }
-            Button{text:"Search";enabled:draftReady&&view==="active"&&!localBridge.busy;onClicked:win.refresh()}
-            Button{text:"Clear";enabled:search.text.length>0&&!localBridge.busy;onClicked:{search.text="";win.refresh()}}
+            Button{text:"Search";enabled:draftReady&&!localBridge.busy;onClicked:win.refresh()}
+            Button{text:"Clear";enabled:draftReady&&!localBridge.busy;onClicked:{resetFilters();win.refresh()}}
             Button{text:listMode?"Masonry":"List";enabled:!localBridge.busy;onClicked:listMode=!listMode}
+        }
+        RowLayout {
+            Layout.fillWidth:true;spacing:8
+            TextField {
+                id:labelFilter
+                Layout.fillWidth:true;Layout.minimumWidth:70
+                maximumLength:80
+                placeholderText:"Label path"
+                enabled:draftReady&&!localBridge.busy
+                Accessible.name:"Filter by label path including descendants"
+                onAccepted:win.refresh()
+            }
+            ComboBox {
+                id:labelPicker
+                Layout.preferredWidth:90
+                model:labelCatalog.map(l=>l.path)
+                displayText:"Labels"
+                enabled:draftReady&&!localBridge.busy&&labelCatalog.length>0
+                Accessible.name:"Choose a local label"
+                onActivated:function(i){labelFilter.text=labelCatalog[i].path;win.refresh()}
+            }
+            ComboBox {
+                id:kindFilter
+                Layout.preferredWidth:94
+                model:["Any type","Text","Checklist"]
+                enabled:draftReady&&!localBridge.busy
+                Accessible.name:"Filter by note type"
+                onActivated:win.refresh()
+            }
+            ComboBox {
+                id:colorFilter
+                Layout.preferredWidth:92
+                model:["Any color"].concat(notePalette.labels)
+                enabled:draftReady&&!localBridge.busy
+                Accessible.name:"Filter by note color"
+                onActivated:win.refresh()
+            }
         }
         ScrollView{
             id:scroller;Layout.fillWidth:true;Layout.fillHeight:true
@@ -325,7 +395,7 @@ ApplicationWindow {
                     interactive:draftReady&&!localBridge.busy;onOpened:function(n){win.openNote(n)}
                 }
                 Label{
-                    text:view==="active"?(appliedQuery?"SEARCH RESULTS":"NOTES"):(view==="archive"?"ARCHIVE":"TRASH")
+                    text:view==="active"?(appliedFilters?"FILTERED NOTES":"NOTES"):(view==="archive"?"ARCHIVE":"TRASH")
                     font.pixelSize:12;font.weight:Font.DemiBold;color:soft;visible:recent.notes.length>0
                 }
                 Masonry{
@@ -336,7 +406,7 @@ ApplicationWindow {
                 }
                 Label{
                     visible:win.notes.length===0&&!localBridge.busy
-                    text:appliedQuery?"No matching notes.":view==="active"?"Nothing here yet. Capture your first thought.":"Nothing here."
+                    text:appliedFilters?"No matching notes.":view==="active"?"Nothing here yet. Capture your first thought.":"Nothing here."
                     wrapMode:Text.Wrap;width:parent.width;color:soft;padding:24
                 }
             }
@@ -377,6 +447,14 @@ ApplicationWindow {
                     border.color:notePalette.inks[Math.max(0,colorChoice.currentIndex)]
                 }
                 Item{Layout.fillWidth:true}
+            }
+            TextField {
+                id:labelEditor
+                Layout.fillWidth:true
+                maximumLength:1310
+                placeholderText:"Labels (e.g. Work/Projects, Ideas)"
+                readOnly:!editorWritable
+                Accessible.name:"Note labels, comma separated; slash for nested paths"
             }
             ScrollView{
                 visible:noteKind==="text"

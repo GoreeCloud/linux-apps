@@ -48,7 +48,7 @@ public:
     Q_INVOKABLE bool request(const QVariantMap &request) {
         if(busy_ || child_.state()!=QProcess::NotRunning) return false;
         const auto action=request.value("action").toString();
-        const QStringList allowed={"list","search","show","create","edit","state","draft_load","draft_checkpoint","draft_discard","draft_commit"};
+        const QStringList allowed={"list","search","show","create","edit","state","draft_load","draft_checkpoint","draft_discard","draft_commit","filter","labels","set_labels"};
         if(!allowed.contains(action))return false;
         const auto binary=QCoreApplication::applicationDirPath()+"/noteflow";
         QFileInfo info(binary);
