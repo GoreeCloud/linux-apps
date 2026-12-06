@@ -19,6 +19,59 @@ ApplicationWindow {
     property string appliedQuery:""
     property string pendingQuery:""
     property var labelCatalog:[]
+    property var labelNodes:[]
+    property var treeParent:null
+    property var treeAfter:null
+    property var treeNext:null
+    property var treeHistory:[null]
+    property var requestedTreeParent:null
+    property var requestedTreeHistory:[null]
+    property var selectedNode:null
+    property var labelImpact:null
+    property var pendingLabelChange:null
+    function loadTree(parent,history){
+        if(localBridge.busy)return
+        requestedTreeParent=parent;requestedTreeHistory=history.slice()
+        send({action:"label_tree",request:{parent:parent,after:history[history.length-1],limit:48}})
+    }
+    function acceptTree(result){
+        treeParent=result.parent;treeHistory=requestedTreeHistory.slice()
+        treeAfter=treeHistory[treeHistory.length-1];treeNext=result.next
+        labelNodes=result.nodes;selectedNode=null;labelImpact=null
+        treeError.text="";renamePath.text=""
+    }
+    function openLabelTree(){
+        if(localBridge.busy)return
+        labelNodes=[];selectedNode=null;labelImpact=null;pendingLabelChange=null;treeError.text="";treeDialog.open()
+        loadTree(null,[null])
+    }
+    function upTree(){
+        const parts=treeParent?treeParent.split("/"):[]
+        parts.pop();loadTree(parts.length?parts.join("/"):null,[null])
+    }
+    function useLabel(path){
+        if(!path)return
+        labelFilter.text=path;treeDialog.close();refresh()
+    }
+    function previewLabel(change){
+        if(localBridge.busy)return
+        pendingLabelChange=change;labelImpact=null
+        send({action:"label_preview",change:change})
+    }
+    function applyLabelImpact(){
+        if(localBridge.busy||!labelImpact||labelImpact.draft_blocked||
+          (!labelImpact.destination&&labelImpact.collection_count>0))return
+        send({action:"label_apply",change:pendingLabelChange,generation:labelImpact.generation})
+    }
+    function acceptLabelChange(result){
+        draftGeneration=result.draft_generation
+        const old=labelFilter.text
+        if(old===result.source||old.startsWith(result.source+"/"))
+            labelFilter.text=result.destination?result.destination+old.slice(result.source.length):""
+        labelImpact=null;pendingLabelChange=null;selectedNode=null
+        activeCollectionName="";treeDialog.close();refresh()
+    }
+
     property var collectionCatalog:[]
     property var selectedCollection:null
     property string activeCollectionName:""
@@ -259,6 +312,9 @@ ApplicationWindow {
             if(!ok){
                 status=message
                 if(action.indexOf("draft_")===0){recoveryBlocked=true;pendingIntent=""}
+                if(action.indexOf("label_")===0&&treeDialog.visible){
+                    labelImpact=null;treeError.text="Label operation failed. Check the path, draft, collection dependencies and destination; preview again before applying."
+                }
                 if(action.indexOf("collection")===0&&collectionDialog.visible)
                     collectionError.text="Local collection operation failed. Refresh the list; names must be unique and revisions current."
                 if(selfTest)Qt.exit(4)
@@ -344,7 +400,43 @@ ApplicationWindow {
                 }
                 if(testStep===70){
                     if(result.id!==testChecklist.id||!result.archived){Qt.exit(41);return}
-                    console.log("Noteflow desktop self-test passed: pagination, viewport geometry, saved collection create/reload/apply/live membership/update/remove.")
+                    testChecklist=result;testStep=71;openLabelTree();return
+                }
+                if(testStep===71){
+                    acceptTree(result)
+                    const work=labelNodes.find(n=>n.path==="Work")
+                    if(!work||!work.has_children||work.note_count!==1||work.direct_count!==0){Qt.exit(42);return}
+                    testStep=72;loadTree("Work",[null]);return
+                }
+                if(testStep===72){
+                    acceptTree(result)
+                    if(labelNodes.length!==1||labelNodes[0].path!=="Work/Projects"){Qt.exit(43);return}
+                    testStep=73;previewLabel({source:"Work",destination:"Studio"});return
+                }
+                if(testStep===73){
+                    labelImpact=result
+                    if(result.note_count!==1||result.label_count!==1||result.draft_blocked){Qt.exit(44);return}
+                    testStep=74;applyLabelImpact();return
+                }
+                if(testStep===74){
+                    if(result.source!=="Work"||result.destination!=="Studio"||result.draft_generation!==draftGeneration+1){Qt.exit(45);return}
+                    draftGeneration=result.draft_generation
+                    testStep=75;send({action:"show",id:testChecklist.id});return
+                }
+                if(testStep===75){
+                    if(result.labels.join(",")!=="Shopping,Studio/Projects"||result.revision!==testChecklist.revision+1||!result.archived){Qt.exit(46);return}
+                    testChecklist=result;testStep=76;previewLabel({source:"Studio",destination:null});return
+                }
+                if(testStep===76){
+                    labelImpact=result
+                    if(result.collection_count!==0||result.note_count!==1){Qt.exit(47);return}
+                    testStep=77;applyLabelImpact();return
+                }
+                if(testStep===77){testStep=78;send({action:"show",id:testChecklist.id});return}
+                if(testStep===78){
+                    if(result.labels.join(",")!=="Shopping"||result.body!==testChecklist.body||result.revision!==testChecklist.revision+1||!result.archived){Qt.exit(48);return}
+                    treeDialog.close()
+                    console.log("Noteflow desktop self-test passed: previous workflows, nested label navigation, previewed rename and association-only removal.")
                     Qt.exit(0);return
                 }
                 if(testStep===1){testNote=result;testStep=2;send({action:"create",title:"Synthetic B",body:"A long note with several lines.\nSecond line.\nThird line.\nFourth line."});return}
@@ -443,7 +535,14 @@ ApplicationWindow {
                     notes=fixture;win.width=1080;resetViewport();virtualTop.start();return
                 }
             }
-            if(action==="collections"){
+            if(action==="label_tree"){
+                acceptTree(result)
+            }else if(action==="label_preview"){
+                labelImpact=result;treeError.text=""
+                impactDialog.open()
+            }else if(action==="label_apply"){
+                acceptLabelChange(result)
+            }else if(action==="collections"){
                 collectionCatalog=result;selectedCollection=null;collectionPicker.currentIndex=-1
                 collectionName.text="";collectionError.text=""
                 status="Local collections loaded"
@@ -579,14 +678,11 @@ ApplicationWindow {
                 Accessible.name:"Filter by label path including descendants"
                 onAccepted:win.refresh()
             }
-            ComboBox {
-                id:labelPicker
-                Layout.preferredWidth:90
-                model:labelCatalog.map(l=>l.path)
-                displayText:"Labels"
-                enabled:draftReady&&!localBridge.busy&&labelCatalog.length>0
-                Accessible.name:"Choose a local label"
-                onActivated:function(i){labelFilter.text=labelCatalog[i].path;win.refresh()}
+            Button {
+                text:"Labels"
+                enabled:draftReady&&!localBridge.busy
+                Accessible.name:"Browse hierarchical labels"
+                onClicked:openLabelTree()
             }
             ComboBox {
                 id:kindFilter
@@ -879,6 +975,80 @@ ApplicationWindow {
         Label {width:parent.width;wrapMode:Text.Wrap;text:"Only the saved collection definition will be removed. All matching notes and their labels remain unchanged."}
         onAccepted:removeCollection()
         onRejected:pendingCollection=null
+    }
+
+    Dialog {
+        id:treeDialog;parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;width:Math.min(win.width-40,560);title:"Label navigator"
+        closePolicy:Popup.NoAutoClose
+        ColumnLayout {
+            width:parent.width;spacing:8
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Up";enabled:treeParent!==null&&!localBridge.busy;onClicked:upTree()}
+                Label {Layout.fillWidth:true;text:treeParent||"All labels";elide:Text.ElideRight;textFormat:Text.PlainText;color:ink;font.weight:Font.DemiBold}
+                Button {text:"Show notes";enabled:treeParent!==null&&!localBridge.busy;onClicked:useLabel(treeParent)}
+            }
+            Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:"Counts include active, archived and trashed notes. Open a branch or filter the workspace by its path.";color:soft}
+            ListView {
+                id:treeList;Layout.fillWidth:true;Layout.preferredHeight:Math.min(208,Math.max(64,labelNodes.length*38))
+                clip:true;model:labelNodes;spacing:2
+                ScrollBar.vertical:ScrollBar{}
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width:treeList.width
+                    height:36
+                    highlighted:selectedNode!==null&&selectedNode.path===modelData.path
+                    text:modelData.path.split("/").pop()+"  ·  "+modelData.note_count+(modelData.has_children?"  ›":"")
+                    Accessible.name:modelData.path+", "+modelData.note_count+" notes"
+                    enabled:!localBridge.busy
+                    onClicked:{selectedNode=modelData;renamePath.text=modelData.path}
+                    onDoubleClicked:if(modelData.has_children)loadTree(modelData.path,[null]);else useLabel(modelData.path)
+                }
+            }
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Previous";enabled:treeHistory.length>1&&!localBridge.busy;onClicked:loadTree(treeParent,treeHistory.slice(0,-1))}
+                Button {text:"Next";enabled:treeNext!==null&&!localBridge.busy;onClicked:loadTree(treeParent,treeHistory.concat([treeNext]))}
+                Item{Layout.fillWidth:true}
+                Button {text:"Browse";enabled:selectedNode!==null&&selectedNode.has_children&&!localBridge.busy;onClicked:loadTree(selectedNode.path,[null])}
+                Button {text:"Filter";enabled:selectedNode!==null&&!localBridge.busy;onClicked:useLabel(selectedNode.path)}
+            }
+            TextField {id:renamePath;Layout.fillWidth:true;maximumLength:80;placeholderText:"New full label path";readOnly:localBridge.busy;Accessible.name:"New label subtree path"}
+            Label {id:treeError;Layout.fillWidth:true;wrapMode:Text.Wrap;visible:text.length>0;textFormat:Text.PlainText;color:ink}
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Rename…";enabled:selectedNode!==null&&renamePath.text.trim().length>0&&!localBridge.busy;onClicked:previewLabel({source:selectedNode.path,destination:renamePath.text})}
+                Button {text:"Remove…";enabled:selectedNode!==null&&!localBridge.busy;onClicked:previewLabel({source:selectedNode.path,destination:null})}
+                Item{Layout.fillWidth:true}
+                Button {text:"Close";enabled:!localBridge.busy;onClicked:treeDialog.close()}
+            }
+        }
+    }
+    Dialog {
+        id:impactDialog;parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;width:Math.min(win.width-48,440);title:"Review label change"
+        closePolicy:Popup.NoAutoClose
+        ColumnLayout {
+            width:parent.width;spacing:10
+            Label {
+                Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText
+                text:labelImpact?(labelImpact.destination?("Rename "+labelImpact.source+" to "+labelImpact.destination):("Remove label assignments under "+labelImpact.source))+
+                    "\n"+labelImpact.label_count+" label definitions · "+labelImpact.note_count+" notes · "+labelImpact.collection_count+" directly dependent saved collections.\nOther collections may change membership. Note content will not be deleted.":""
+            }
+            Label {
+                Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText
+                visible:labelImpact!==null&&(labelImpact.draft_blocked||(!labelImpact.destination&&labelImpact.collection_count>0))
+                text:labelImpact&&labelImpact.draft_blocked?"Resolve the existing recovery draft first.":"Update dependent saved collections before removing this branch."
+                color:ink
+            }
+            RowLayout {
+                Layout.fillWidth:true
+                Item{Layout.fillWidth:true}
+                Button {text:"Cancel";enabled:!localBridge.busy;onClicked:impactDialog.close()}
+                Button {text:"Apply";enabled:labelImpact!==null&&!labelImpact.draft_blocked&&(labelImpact.destination!==null||labelImpact.collection_count===0)&&!localBridge.busy;onClicked:{impactDialog.close();applyLabelImpact()}}
+            }
+        }
     }
 
 }

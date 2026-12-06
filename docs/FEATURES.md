@@ -31,3 +31,5 @@ Noteflow 0.1.0-dev.4 candidate adds schema 4, normalized local many-to-many labe
 Noteflow 0.1.0-dev.5 candidate adds keyset page API, 48-note desktop Previous/Next navigation, viewport-limited Qt Quick tiles with overscan and focused-tile retention, native measured masonry geometry, sequential page list and CLI page. Local synthetic scale benchmark passed; physical accessibility and full release qualification remain pending.
 
 Noteflow 0.1.0-dev.6 candidate adds schema 5, persistent named smart collections/saved filter definitions, current-filter save/update, live membership through keyset paging, confirmed definition-only removal, revision protection and CLI parity. No new dependencies; physical visual/accessibility and production qualification remain open.
+
+Noteflow 0.1.0-dev.7 candidate adds schema 6, paginated nested label navigation and distinct counts, previewed generation-checked subtree rename and association-only removal, saved-filter dependency protection, recovery-draft protection, revision-safe atomic writes and CLI parity. No note content deletion. No new dependencies; physical UI/accessibility and full release qualification remain open.
