@@ -192,7 +192,7 @@ fn schema_one_migrates_without_losing_notes_or_fts() {
     let version: i64 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     drop(c);
     assert_eq!(f.store().get(1).unwrap(), Some(n));
 }
@@ -1120,4 +1120,263 @@ fn flowgrid_scale_benchmark() {
         );
     }
     s.check().unwrap();
+}
+
+#[test]
+fn collection_roundtrip_and_live_membership() {
+    use noteflow::{Content, NoteColor, NoteKind, PageRequest};
+    let f = Fixture::new();
+    let s = f.store();
+    let matching = s
+        .create_content(&Content {
+            title: "Groceries".into(),
+            kind: NoteKind::Checklist,
+            color: Some(NoteColor::Moss),
+            items: vec![item("Buy coffee", false)],
+            labels: Some(paths(&["Work/Projects"])),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut q = filter("active");
+    q.query = Some(" coffee ".into());
+    q.label = Some(" Work / Projects ".into());
+    q.kind = Some(NoteKind::Checklist);
+    q.color = Some(NoteColor::Moss);
+    let record = s.save_search("  Project shopping  ", &q).unwrap();
+    assert_eq!(record.name, "Project shopping");
+    assert_eq!(record.filter.query.as_deref(), Some("coffee"));
+    assert_eq!(record.filter.label.as_deref(), Some("Work/Projects"));
+    drop(s);
+    let s = f.store();
+    assert_eq!(s.saved_search(record.id).unwrap(), record);
+    assert_eq!(
+        s.saved_searches().unwrap(),
+        vec![s.saved_search(record.id).unwrap()]
+    );
+    let mut r = PageRequest {
+        filter: record.filter.clone(),
+        after: None,
+        limit: 48,
+    };
+    assert_eq!(s.page(&r).unwrap().notes[0].id, matching.id);
+    let archived = s.state(matching.id, matching.revision, "archive").unwrap();
+    assert!(s.page(&r).unwrap().notes.is_empty());
+    r.filter.view = "archive".into();
+    let updated = s
+        .update_search(record.id, record.revision, "Archived shopping", &r.filter)
+        .unwrap();
+    assert_eq!(updated.revision, 2);
+    assert_eq!(s.page(&r).unwrap().notes[0].id, matching.id);
+    s.remove_search(updated.id, updated.revision).unwrap();
+    assert!(s.saved_searches().unwrap().is_empty());
+    assert_eq!(s.get(matching.id).unwrap().unwrap(), archived);
+}
+#[test]
+fn collection_revision_conflicts_duplicate_names_and_nonreused_ids() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let q = filter("active");
+    let first = a.save_search("Ideas", &q).unwrap();
+    assert!(b.save_search(" Ideas ", &q).is_err());
+    let other = b.save_search("Work", &q).unwrap();
+    assert!(
+        a.update_search(first.id, first.revision, "Work", &q)
+            .is_err()
+    );
+    assert_eq!(a.saved_search(first.id).unwrap(), first);
+    let changed = b
+        .update_search(first.id, first.revision, "Local ideas", &q)
+        .unwrap();
+    assert!(
+        a.update_search(first.id, first.revision, "Stale", &q)
+            .is_err()
+    );
+    assert!(a.remove_search(first.id, first.revision).is_err());
+    assert_eq!(a.saved_search(first.id).unwrap(), changed);
+    a.remove_search(changed.id, changed.revision).unwrap();
+    let replacement = b.save_search("Local ideas", &q).unwrap();
+    assert!(replacement.id > other.id);
+    assert!(a.remove_search(changed.id, changed.revision).is_err());
+    assert_eq!(a.saved_search(replacement.id).unwrap(), replacement);
+}
+#[test]
+fn collection_rejects_invalid_names_and_filters_without_mutation() {
+    let f = Fixture::new();
+    let s = f.store();
+    let mut q = filter("active");
+    for name in ["", " ", "bad\nname", "bad\0name"] {
+        assert!(s.save_search(name, &q).is_err());
+    }
+    assert!(s.save_search(&"é".repeat(41), &q).is_err());
+    q.view = "invalid".into();
+    assert!(s.save_search("Invalid", &q).is_err());
+    q.view = "active".into();
+    q.query = Some(" ".into());
+    assert!(s.save_search("Invalid", &q).is_err());
+    q.query = Some("x".repeat(257));
+    assert!(s.save_search("Invalid", &q).is_err());
+    q.query = None;
+    q.label = Some("Work//Bad".into());
+    assert!(s.save_search("Invalid", &q).is_err());
+    assert!(s.saved_searches().unwrap().is_empty());
+    q.label = None;
+    let record = s.save_search("Valid", &q).unwrap();
+    q.view = "invalid".into();
+    assert!(
+        s.update_search(record.id, record.revision, "Bad", &q)
+            .is_err()
+    );
+    assert_eq!(s.saved_search(record.id).unwrap(), record);
+}
+#[test]
+fn collection_capacity_is_bounded_and_explicit_removal_frees_slot() {
+    let f = Fixture::new();
+    let s = f.store();
+    let q = filter("active");
+    let first = s.save_search("Collection 000", &q).unwrap();
+    // Seed remaining valid synthetic definitions through one transaction.
+    let mut c = rusqlite::Connection::open(f.0.join("noteflow.db")).unwrap();
+    let tx = c.transaction().unwrap();
+    let json = serde_json::to_string(&q).unwrap();
+    for i in 1..100 {
+        tx.execute(
+            "INSERT INTO saved_searches(name,filter_json) VALUES(?1,?2)",
+            rusqlite::params![format!("Collection {i:03}"), json],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(c);
+    assert_eq!(s.saved_searches().unwrap().len(), 100);
+    assert!(s.save_search("Overflow", &q).is_err());
+    s.remove_search(first.id, first.revision).unwrap();
+    assert_eq!(
+        s.save_search("Replacement", &q).unwrap().name,
+        "Replacement"
+    );
+    assert_eq!(s.saved_searches().unwrap().len(), 100);
+}
+#[test]
+fn schema_four_migration_preserves_labels_draft_and_revision() {
+    let f = Fixture::new();
+    fs::DirBuilder::new().mode(0o700).create(&f.0).unwrap();
+    let db = f.0.join("noteflow.db");
+    let _file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&db)
+        .unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/003.sql"))
+        .unwrap();
+    c.execute_batch(include_str!("../migrations/004.sql"))
+        .unwrap();
+    c.execute(
+        "INSERT INTO notes(title,body,revision,color) VALUES('Original','Keep content',7,'iris')",
+        [],
+    )
+    .unwrap();
+    c.execute("INSERT INTO labels(path) VALUES('Work/Projects')", [])
+        .unwrap();
+    c.execute("INSERT INTO note_labels VALUES(1,1)", [])
+        .unwrap();
+    c.execute("UPDATE editor_draft SET generation=5,payload=?1 WHERE slot=1",[r#"{"target":{"id":1,"revision":7},"content":{"title":"Draft","body":"Unpublished","kind":"text","items":[],"color":"iris","labels":["Work/Projects"]}}"#]).unwrap();
+    c.pragma_update(None, "application_id", 0x4e46574c).unwrap();
+    c.pragma_update(None, "user_version", 4).unwrap();
+    drop(c);
+    let s = f.store();
+    let n = s.get(1).unwrap().unwrap();
+    assert_eq!(n.revision, 7);
+    assert_eq!(n.labels, paths(&["Work/Projects"]));
+    assert_eq!(n.body, "Keep content");
+    assert_eq!(s.search("content").unwrap()[0], n);
+    let d = s.draft().unwrap();
+    assert_eq!(d.generation, 5);
+    assert_eq!(
+        d.draft.unwrap().content.labels,
+        Some(paths(&["Work/Projects"]))
+    );
+    assert!(s.saved_searches().unwrap().is_empty());
+    let saved = s.save_search("Work", &filter("active")).unwrap();
+    drop(s);
+    assert_eq!(f.store().saved_search(saved.id).unwrap(), saved);
+}
+#[test]
+fn cli_collection_page_and_definition_only_removal() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let s = f.store();
+    for i in 0..3 {
+        s.create(&format!("Note {i}"), "Coffee").unwrap();
+    }
+    let run = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let r = run(
+        &["collection", "create", "Coffee"],
+        r#"{"view":"active","query":"coffee"}"#,
+    );
+    assert!(r.status.success());
+    let record: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let id = record["id"].as_i64().unwrap().to_string();
+    let rev = record["revision"].as_i64().unwrap().to_string();
+    let show = run(&["collection", "show", &id], "");
+    assert!(show.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&show.stdout).unwrap(),
+        record
+    );
+    let r = run(&["collection", "page", &id], r#"{"limit":2}"#);
+    assert!(r.status.success());
+    let a: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(a["notes"].as_array().unwrap().len(), 2);
+    let r = run(
+        &["collection", "page", &id],
+        &serde_json::json!({"limit":2,"after":a["next"]}).to_string(),
+    );
+    assert!(r.status.success());
+    let b: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(b["notes"].as_array().unwrap().len(), 1);
+    assert!(b["next"].is_null());
+    let r = run(
+        &["collection", "update", &id, &rev, "Coffee renamed"],
+        r#"{"view":"active","query":"coffee"}"#,
+    );
+    assert!(r.status.success());
+    let updated: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert!(
+        !run(&["collection", "remove", &id, &rev], "")
+            .status
+            .success()
+    );
+    let revision = updated["revision"].as_i64().unwrap().to_string();
+    assert!(
+        run(&["collection", "remove", &id, &revision], "")
+            .status
+            .success()
+    );
+    assert!(s.saved_searches().unwrap().is_empty());
+    assert_eq!(s.list("active").unwrap().len(), 3);
 }

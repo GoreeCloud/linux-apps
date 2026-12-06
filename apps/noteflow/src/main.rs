@@ -6,7 +6,7 @@ use noteflow::{
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  collection list\n  collection show ID\n  collection create NAME (filter JSON from stdin)\n  collection update ID REVISION NAME (filter JSON from stdin)\n  collection remove ID REVISION (definition only)\n  collection page ID (JSON after/limit from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -43,6 +43,21 @@ fn number(s: &str) -> Result<i64> {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Collections,
+    CollectionCreate {
+        name: String,
+        filter: NoteFilter,
+    },
+    CollectionUpdate {
+        id: i64,
+        revision: i64,
+        name: String,
+        filter: NoteFilter,
+    },
+    CollectionRemove {
+        id: i64,
+        revision: i64,
+    },
     Page {
         request: PageRequest,
     },
@@ -122,10 +137,22 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| "invalid local request")?;
     let store = Store::open(&dir)?;
     match request {
+        Request::Collections => output(&store.saved_searches()?),
+        Request::CollectionCreate { name, filter } => output(&store.save_search(&name, &filter)?),
+        Request::CollectionUpdate {
+            id,
+            revision,
+            name,
+            filter,
+        } => output(&store.update_search(id, revision, &name, &filter)?),
+        Request::CollectionRemove { id, revision } => {
+            store.remove_search(id, revision)?;
+            output(&serde_json::json!({"removed":true}))
+        }
         Request::Page { request } => {
             let page = store.page(&request)?;
             output(
-                &serde_json::json!({"notes":page.notes,"next":page.next,"labels":store.labels()?}),
+                &serde_json::json!({"notes":page.notes,"next":page.next,"labels":store.labels()?,"collections":store.saved_searches()?}),
             )
         }
         Request::Filter { filter } => output(
@@ -240,6 +267,12 @@ fn run() -> Result<()> {
         | ["label", "set", _, _]
         | ["filter"]
         | ["page"]
+        | ["collection", "list"]
+        | ["collection", "show", _]
+        | ["collection", "create", _]
+        | ["collection", "update", _, _, _]
+        | ["collection", "remove", _, _]
+        | ["collection", "page", _]
         | ["draft", "show"]
         | ["database", "check"] => {}
         _ => return Err("invalid command; use --help".into()),
@@ -270,6 +303,43 @@ fn run() -> Result<()> {
             let labels: Vec<String> =
                 serde_json::from_str(&body()?).map_err(|_| "invalid label JSON")?;
             output(&s.set_labels(number(id)?, number(revision)?, &labels)?)
+        }
+        ["collection", "list"] => output(&s.saved_searches()?),
+        ["collection", "show", id] => output(&s.saved_search(number(id)?)?),
+        ["collection", "create", name] => {
+            let filter: NoteFilter =
+                serde_json::from_str(&body()?).map_err(|_| "invalid filter JSON")?;
+            output(&s.save_search(name, &filter)?)
+        }
+        ["collection", "update", id, revision, name] => {
+            let filter: NoteFilter =
+                serde_json::from_str(&body()?).map_err(|_| "invalid filter JSON")?;
+            output(&s.update_search(number(id)?, number(revision)?, name, &filter)?)
+        }
+        ["collection", "remove", id, revision] => {
+            s.remove_search(number(id)?, number(revision)?)?;
+            output(&serde_json::json!({"removed":true}))
+        }
+        ["collection", "page", id] => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Window {
+                #[serde(default)]
+                after: Option<noteflow::PageCursor>,
+                #[serde(default = "page_limit")]
+                limit: i64,
+            }
+            fn page_limit() -> i64 {
+                48
+            }
+            let w: Window =
+                serde_json::from_str(&body()?).map_err(|_| "invalid collection page JSON")?;
+            let record = s.saved_search(number(id)?)?;
+            output(&s.page(&PageRequest {
+                filter: record.filter,
+                after: w.after,
+                limit: w.limit,
+            })?)
         }
         ["page"] => {
             let request: PageRequest =

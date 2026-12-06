@@ -1,6 +1,6 @@
 # Noteflow
 
-Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.5 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
+Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.6 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
 
 ## Native local build
 
@@ -19,7 +19,7 @@ Dependency acquisition and SDK installation are build-time operations, not appli
 
 ## Verified candidate scope
 
-- SQLite 3.54.1 with application ID/version, transactions and FTS5 literal phrase search. Schema 4 upgrades schemas 1–3 in an immediate transaction; preserves existing notes, checklists, revisions, colors, search entries and recovery drafts. Older binaries reject schema 4; do not downgrade an upgraded data directory. Compare-and-set revisions prevent stale edits. Create/edit, show/list, pin/unpin, archive/unarchive, logical trash/restore, quick_check.
+- SQLite 3.54.1 with application ID/version, transactions and FTS5 literal phrase search. Schema 5 upgrades schemas 1–4 in an immediate transaction; preserves existing notes, checklists, revisions, colors, search entries, labels and recovery drafts. Older binaries reject schema 5; do not downgrade an upgraded data directory. Compare-and-set revisions prevent stale edits. Create/edit, show/list, pin/unpin, archive/unarchive, logical trash/restore, quick_check.
 - Native QML variable-height shortest-column packing, separate pinned and other notes, alternate sequential list, compact editor, explicit save/discard, local search, archive/trash views. User-selected neutral, Iris, Lagoon, Ember or Moss colors use GC UI candidate accent-container/foreground roles. Flat checklists support add/edit/remove/reorder and completion state in the editor, and read-only checked-item previews with counts in masonry. Up to 100 single-line items (2048 UTF-8 bytes each), first six previews (120 characters each). Kind conversion and nested items are not implemented. Checklist search indexes item text through a derived body; updates and items commit atomically. Core reads the full note on open; previews are bounded to 600 Unicode code points. Desktop now uses bounded 48-note keyset pages and viewport-limited heavyweight note tiles. Lightweight page geometry remains resident; the native sequential list renders the whole current page for keyboard traversal. See FlowGrid scalability below.
 - Asynchronous fixed adjacent Rust process, typed local JSON over stdin/stdout (GUI titles and note bodies not in process arguments), one operation at a time and bounded input/output/time. No shell or remote listener. CXX-Qt remains a future qualification decision; this bridge follows the monorepo's established native process pattern.
 - Private app directory mode 0700, DB file mode 0600, same-owner regular single-link file and symlink checks. This is **plaintext storage**, not encrypted or hardened against hostile same-user filesystem paths. XDG_DATA_HOME or HOME/.local/share/noteflow. No root runtime or permanent deletion. Save feedback follows confirmed transaction commit; timed-out writes require refresh/reconciliation before retry.
@@ -27,7 +27,26 @@ Dependency acquisition and SDK installation are build-time operations, not appli
 
 ## Local labels and filtering
 
-Assign up to 16 comma-separated label paths per note in the editor. Paths have 1–4 nonempty slash-separated segments, at most 80 UTF-8 bytes; segments are trimmed, case-sensitive, and duplicates collapse on commit. A filter for Work includes Work and Work/Projects, not Workplace or work. Labels are stored in normalized relational tables and assigned transactionally with note content; ordinary CLI edits that omit labels preserve associations. Recovery drafts include label edits. Choose a label or enter a parent path and combine it with literal phrase search, note type and color, in Notes, Archive or Trash. Filters execute before the page bound (legacy CLI filter retains its 200-result cap). The picker and CLI label list show at most 200 assigned paths on non-trashed notes (including archived notes). Parent paths are implicit, not separate tree nodes. A global rename/delete operation, full hierarchy navigator, saved queries and label-catalog pagination are not implemented. The UI supports clearing associations through the note editor; no notes are permanently removed.
+Assign up to 16 comma-separated label paths per note in the editor. Paths have 1–4 nonempty slash-separated segments, at most 80 UTF-8 bytes; segments are trimmed, case-sensitive, and duplicates collapse on commit. A filter for Work includes Work and Work/Projects, not Workplace or work. Labels are stored in normalized relational tables and assigned transactionally with note content; ordinary CLI edits that omit labels preserve associations. Recovery drafts include label edits. Choose a label or enter a parent path and combine it with literal phrase search, note type and color, in Notes, Archive or Trash. Filters execute before the page bound (legacy CLI filter retains its 200-result cap). The picker and CLI label list show at most 200 assigned paths on non-trashed notes (including archived notes). Parent paths are implicit, not separate tree nodes. A global rename/delete operation, full hierarchy navigator, label-catalog pagination is not implemented. Saved queries are supported by the smart collection manager below. The UI supports clearing associations through the note editor; no notes are permanently removed.
+
+## Smart collections and saved searches
+
+Use Collections to save the current workspace filter settings (Notes/Archive/Trash, literal phrase, parent label path, note type and color) under a unique local name. Open a collection to restore its filters and start at page one. Membership is computed from live notes, not a separate copy. Refresh/reopen to reevaluate; edits and organization changes requery the current page. Changes to a saved definition from another session are visible after reloading the collection catalog and reopening it; an already-open view retains its applied filter. Collections are not independently synchronized or background-evaluated.
+
+Update replaces the selected definition with the current workspace filters and name after confirmation. Remove explicitly confirms deletion of the definition only, never notes or labels. Generation-safe note drafts are independent of collection definitions. The database limits saved definitions to 100, names to 1–80 UTF-8 bytes after trimming, case-sensitive uniqueness, and typed bounded filter JSON. IDs are not reused; mutations check revisions. No global label management, nested collection folders, reorder, automatic suggestions, richer boolean rules or encrypted definitions yet. No migration or package rollback to earlier schema versions.
+
+CLI (use returned ID/revision; all filters and names local; output may contain private data):
+
+```sh
+printf '%s' '{"view":"active","query":"coffee","label":"Work","color":"moss"}' | target/debug/noteflow --data-dir "$d" collection create 'Coffee projects'
+target/debug/noteflow --data-dir "$d" collection list
+target/debug/noteflow --data-dir "$d" collection show ID
+printf '%s' '{"limit":48}' | target/debug/noteflow --data-dir "$d" collection page ID
+printf '%s' '{"view":"archive","query":"coffee"}' | target/debug/noteflow --data-dir "$d" collection update ID REVISION 'Archived coffee'
+target/debug/noteflow --data-dir "$d" collection remove ID CURRENT_REVISION
+```
+
+The page command returns bounded previews and a nullable next cursor; pass that cursor as after in the next JSON request. Reload/restart if the definition changes between requests. All examples require an isolated synthetic data directory during qualification.
 
 ## FlowGrid scalability
 
@@ -77,6 +96,6 @@ Page API (bounded previews; use the returned next object verbatim as after for t
 printf '%s' '{"filter":{"view":"active","query":"coffee"},"limit":48}' | target/debug/noteflow --data-dir "$d" page
 ```
 
-The local inspection command `noteflow --data-dir "$d" draft show` returns the recovery slot and generation as JSON. Treat this output as private content. See `--help` for commands. JSON on success, errors exit 1; Legacy CLI list/search/filter return full content for up to 200 records; page returns 1–100 bounded previews per request (default 48). Use synthetic inputs during development. Direct CLI title/search arguments may be observable to same-user processes; desktop uses stdin. No real data was created during qualification. No permanent delete, automatic publication of edits, nested checklists, global label management, saved searches, reminders, media, encryption, version history, imports/exports, offline AI, package, installation or release is verified. No network-denied containment certification; synthetic self-test syscall trace is limited evidence.
+The local inspection command `noteflow --data-dir "$d" draft show` returns the recovery slot and generation as JSON. Treat this output as private content. See `--help` for commands. JSON on success, errors exit 1; Legacy CLI list/search/filter return full content for up to 200 records; page returns 1–100 bounded previews per request (default 48). Use synthetic inputs during development. Direct CLI title/search arguments may be observable to same-user processes; desktop uses stdin. No real data was created during qualification. No permanent delete, automatic publication of edits, nested checklists, global label management, richer collection rules, reminders, media, encryption, version history, imports/exports, offline AI, package, installation or release is verified. No network-denied containment certification; synthetic self-test syscall trace is limited evidence.
 
 MIT first-party code, existing root license unchanged. See THIRD_PARTY_NOTICES.md and CHANGELOG.md.
