@@ -1,0 +1,371 @@
+#![forbid(unsafe_code)]
+use noteflow::Store;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "noteflow-test-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        Self(p)
+    }
+    fn store(&self) -> Store {
+        Store::open(&self.0).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn persistence() {
+    let f = Fixture::new();
+    let n = f.store().create("Title", "hello world").unwrap();
+    assert_eq!(f.store().get(n.id).unwrap(), Some(n));
+    f.store().check().unwrap();
+}
+#[test]
+fn revisions() {
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let n = a.create("A", "initial").unwrap();
+    let n2 = b.update(n.id, 1, "A", "edited").unwrap();
+    assert_eq!(n2.revision, 2);
+    assert!(a.update(n.id, 1, "A", "stale").is_err());
+    assert_eq!(a.get(n.id).unwrap().unwrap().body, "edited");
+}
+#[test]
+fn index() {
+    let f = Fixture::new();
+    let a = f.store();
+    let n = a.create("Shopping", "fresh coffee beans").unwrap();
+    assert_eq!(a.search("coffee beans").unwrap().len(), 1);
+    assert!(a.search("coffee OR absent").unwrap().is_empty());
+    a.update(n.id, 1, "Shopping", "tea leaves").unwrap();
+    assert!(a.search("coffee").unwrap().is_empty());
+    assert_eq!(a.search("tea").unwrap().len(), 1);
+}
+#[test]
+fn states() {
+    let f = Fixture::new();
+    let a = f.store();
+    let n = a.create("A", "first").unwrap();
+    let b = a.create("B", "second").unwrap();
+    let n = a.state(n.id, n.revision, "pin").unwrap();
+    assert_eq!(a.list("active").unwrap()[0].id, n.id);
+    let n = a.state(n.id, n.revision, "archive").unwrap();
+    assert_eq!(a.list("active").unwrap()[0].id, b.id);
+    assert!(a.search("first").unwrap().is_empty());
+    let n = a.state(n.id, n.revision, "trash").unwrap();
+    assert!(a.list("archive").unwrap().is_empty());
+    assert_eq!(a.list("trash").unwrap().len(), 1);
+    let n = a.state(n.id, n.revision, "restore").unwrap();
+    assert!(n.archived && !n.trashed);
+}
+#[test]
+fn bounds() {
+    let f = Fixture::new();
+    let a = f.store();
+    assert!(a.create(" ", "\n").is_err());
+    assert!(a.create(&"x".repeat(1025), "").is_err());
+    assert!(a.create("A", "a\0b").is_err());
+    assert!(a.search("").is_err());
+}
+#[test]
+fn permissions() {
+    let f = Fixture::new();
+    drop(f.store());
+    assert_eq!(
+        fs::metadata(&f.0).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(f.0.join("noteflow.db"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    fs::set_permissions(&f.0, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Store::open(&f.0).is_err());
+}
+#[test]
+fn symlink_rejected() {
+    let f = Fixture::new();
+    let g = Fixture::new();
+    drop(f.store());
+    fs::create_dir(&g.0).unwrap();
+    fs::set_permissions(&g.0, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(f.0.join("noteflow.db"), g.0.join("noteflow.db")).unwrap();
+    assert!(Store::open(&g.0).is_err());
+}
+#[test]
+fn foreign_db_rejected() {
+    let f = Fixture::new();
+    drop(f.store());
+    let c = rusqlite::Connection::open(f.0.join("noteflow.db")).unwrap();
+    c.pragma_update(None, "user_version", 99).unwrap();
+    drop(c);
+    assert!(Store::open(&f.0).is_err());
+}
+
+#[test]
+fn bundled_sqlite_version_and_summaries() {
+    assert_eq!(rusqlite::version(), "3.54.1");
+    let f = Fixture::new();
+    let a = f.store();
+    let body = "coffee ".repeat(300);
+    let n = a.create("Long note", &body).unwrap();
+    let preview = a.summaries("active").unwrap().pop().unwrap();
+    assert_eq!(preview.body.chars().count(), 600);
+    assert_eq!(
+        a.search_summaries("coffee").unwrap()[0]
+            .body
+            .chars()
+            .count(),
+        600
+    );
+    assert_eq!(a.get(n.id).unwrap().unwrap().body, body);
+}
+
+fn item(text: &str, checked: bool) -> noteflow::ChecklistItem {
+    noteflow::ChecklistItem {
+        text: text.into(),
+        checked,
+    }
+}
+#[test]
+fn schema_one_migrates_without_losing_notes_or_fts() {
+    let f = Fixture::new();
+    fs::DirBuilder::new()
+        .recursive(false)
+        .mode(0o700)
+        .create(&f.0)
+        .unwrap();
+    let db = f.0.join("noteflow.db");
+    let _file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&db)
+        .unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(include_str!("../migrations/001.sql"))
+        .unwrap();
+    c.execute(
+        "INSERT INTO notes(title,body,pinned,revision) VALUES('Original','Preserve coffee',1,7)",
+        [],
+    )
+    .unwrap();
+    c.pragma_update(None, "application_id", 0x4e46574c).unwrap();
+    c.pragma_update(None, "user_version", 1).unwrap();
+    drop(c);
+    let s = f.store();
+    let n = s.get(1).unwrap().unwrap();
+    assert_eq!(
+        (n.title.as_str(), n.body.as_str(), n.revision, n.pinned),
+        ("Original", "Preserve coffee", 7, true)
+    );
+    assert_eq!(
+        (n.kind.as_str(), n.color.as_str(), n.item_count),
+        ("text", "neutral", 0)
+    );
+    assert_eq!(s.search("coffee").unwrap().len(), 1);
+    drop(s);
+    let c = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = c
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    drop(c);
+    assert_eq!(f.store().get(1).unwrap(), Some(n));
+}
+#[test]
+fn checklist_roundtrip_search_and_revisions() {
+    use noteflow::{Content, NoteColor, NoteKind};
+    let f = Fixture::new();
+    let a = f.store();
+    let b = f.store();
+    let mut content = Content {
+        title: "Shopping".into(),
+        kind: NoteKind::Checklist,
+        color: Some(NoteColor::Moss),
+        items: vec![item("Coffee", false), item("Tea", true)],
+        ..Content::default()
+    };
+    let n = a.create_content(&content).unwrap();
+    assert_eq!(
+        (
+            n.kind.as_str(),
+            n.color.as_str(),
+            n.item_count,
+            n.checked_count
+        ),
+        ("checklist", "moss", 2, 1)
+    );
+    assert_eq!(b.get(n.id).unwrap().unwrap(), n);
+    assert_eq!(a.search("coffee").unwrap()[0].id, n.id);
+    content.items = vec![item("Tea", true), item("Bread", true)];
+    let edited = b.update_content(n.id, n.revision, &content).unwrap();
+    assert_eq!(edited.items, content.items);
+    assert_eq!(edited.checked_count, 2);
+    assert!(a.update_content(n.id, n.revision, &content).is_err());
+    assert!(
+        a.update(n.id, edited.revision, "Oops", "Would lose checklist")
+            .is_err()
+    );
+    assert!(b.search("coffee").unwrap().is_empty());
+    assert_eq!(b.search("bread").unwrap()[0].id, n.id);
+    let trashed = b.state(n.id, edited.revision, "trash").unwrap();
+    assert_eq!(trashed.items, content.items);
+    assert!(b.update_content(n.id, trashed.revision, &content).is_err());
+    let restored = b.state(n.id, trashed.revision, "restore").unwrap();
+    assert_eq!(restored.items, content.items);
+    assert_eq!(restored.color, "moss");
+}
+#[test]
+fn colors_and_bounded_checklist_previews() {
+    use noteflow::{Content, NoteColor, NoteKind};
+    let f = Fixture::new();
+    let s = f.store();
+    let n = s.create("Original", "Text").unwrap();
+    let n = s.color(n.id, n.revision, &NoteColor::Iris).unwrap();
+    assert_eq!(n.color, "iris");
+    let edited = s.update(n.id, n.revision, "Edit", "Changed").unwrap();
+    assert_eq!(edited.color, "iris");
+    assert!(s.color(n.id, n.revision, &NoteColor::Moss).is_err());
+    assert!("invalid".parse::<NoteColor>().is_err());
+    let content = Content {
+        title: "Many items".into(),
+        kind: NoteKind::Checklist,
+        items: (0..10)
+            .map(|i| item(&format!("Item {i} {}", "x".repeat(200)), i % 2 == 0))
+            .collect(),
+        ..Content::default()
+    };
+    let n = s.create_content(&content).unwrap();
+    let preview = s
+        .summaries("active")
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == n.id)
+        .unwrap();
+    assert_eq!(
+        (
+            preview.items.len(),
+            preview.item_count,
+            preview.checked_count
+        ),
+        (6, 10, 5)
+    );
+    assert_eq!(preview.items[0].text.chars().count(), 120);
+    assert_eq!(s.get(n.id).unwrap().unwrap().items.len(), 10);
+}
+#[test]
+fn invalid_checklist_payload_does_not_mutate() {
+    use noteflow::{Content, NoteKind};
+    let f = Fixture::new();
+    let s = f.store();
+    let mut c = Content {
+        title: "Invalid".into(),
+        kind: NoteKind::Checklist,
+        ..Content::default()
+    };
+    assert!(s.create_content(&c).is_err());
+    c.items = vec![item("a", false); 101];
+    assert!(s.create_content(&c).is_err());
+    c.items = vec![item("a\nb", false)];
+    assert!(s.create_content(&c).is_err());
+    c.items = vec![item(&"x".repeat(2049), false)];
+    assert!(s.create_content(&c).is_err());
+    c.items = vec![item(" ", false)];
+    assert!(s.create_content(&c).is_err());
+    c.items = vec![item("Valid", false)];
+    c.body = "separate body".into();
+    assert!(s.create_content(&c).is_err());
+    c.body.clear();
+    c.kind = NoteKind::Text;
+    assert!(s.create_content(&c).is_err());
+    assert!(s.list("active").unwrap().is_empty());
+}
+
+#[test]
+fn cli_checklist_and_color_roundtrip() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let run = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let a = run(
+        &["checklist", "create", "Synthetic groceries"],
+        r#"[{"text":"Beans","checked":false},{"text":"Tea","checked":true}]"#,
+    );
+    assert!(a.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
+    let id = n["id"].as_i64().unwrap().to_string();
+    let rev = n["revision"].as_i64().unwrap().to_string();
+    let b = run(&["note", "color", &id, &rev, "lagoon"], "");
+    assert!(b.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&b.stdout).unwrap();
+    assert_eq!(n["color"], "lagoon");
+    let rev = n["revision"].as_i64().unwrap().to_string();
+    let bad = run(
+        &["checklist", "edit", &id, &rev, "Invalid"],
+        r#"[{"text":"","checked":false}]"#,
+    );
+    assert!(!bad.status.success());
+    let c = run(
+        &["checklist", "edit", &id, &rev, "Synthetic groceries"],
+        r#"[{"text":"Tea","checked":true},{"text":"Beans","checked":true}]"#,
+    );
+    assert!(c.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&c.stdout).unwrap();
+    assert_eq!(n["color"], "lagoon");
+    assert_eq!(n["checked_count"], 2);
+    let show = run(&["note", "show", &id], "");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&show.stdout).unwrap(),
+        n
+    );
+    assert!(
+        !run(&["note", "color", &id, &rev, "moss"], "")
+            .status
+            .success()
+    );
+    let search = run(&["search", "beans"], "");
+    let hits: serde_json::Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["id"], n["id"]);
+}

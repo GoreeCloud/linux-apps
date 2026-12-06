@@ -6,6 +6,8 @@ Monorepo for Linux-only applications and services.
 
 - [GoreeCloud System Manager](apps/system-manager/README.md) — read-only Rust telemetry and CLI foundation; desktop UI and management features planned.
 
+- [Noteflow](apps/noteflow/README.md) — Linux-only, offline-only quick notes; native Qt Quick masonry workspace and local Rust/SQLite development candidate.
+
 ## Documentation
 
 [Roadmap](docs/ROADMAP.md) · [Features](docs/FEATURES.md) · [Objectives](docs/OBJECTIVES.md)
