@@ -370,8 +370,14 @@ jobs:
       - name: Compile native Qt Quick candidate
         working-directory: apps/system-manager
         run: |
-          cmake -S ui -B "$RUNNER_TEMP/system-ui" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.12.0/gcc_64" -DGC_SYSTEM_CLI="$PWD/target/release/gc-system" -DGC_SYSTEM_ICON="$RUNNER_TEMP/pulse-frame.svg" -DCMAKE_BUILD_TYPE=Release
+          mkdir -p "$RUNNER_TEMP/system-ui/cli-input"
+          cp "$PWD/target/release/gc-system" "$RUNNER_TEMP/system-ui/cli-input/gc-system"
+          cmake -S ui -B "$RUNNER_TEMP/system-ui" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.12.0/gcc_64" -DGC_SYSTEM_CLI="$RUNNER_TEMP/system-ui/cli-input/gc-system" -DGC_SYSTEM_ICON="$RUNNER_TEMP/pulse-frame.svg" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/system-ui" --parallel 2
+          cmp "$PWD/target/release/gc-system" "$RUNNER_TEMP/system-ui/gc-system"
+      - name: Verify incremental CLI-only synchronization
+        working-directory: apps/system-manager
+        run: python3 packaging/test-native-cli-sync.py --build-dir "$RUNNER_TEMP/system-ui" --reviewed-cli "$PWD/target/release/gc-system"
       - name: Offscreen native startup smoke
         env:
           QT_QPA_PLATFORM: offscreen
