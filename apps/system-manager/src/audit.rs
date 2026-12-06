@@ -18,11 +18,32 @@ unsafe extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }
 
-fn lock(f: &File, write: bool) -> io::Result<()> {
+// flock is attached to the open file description. Closing only this File
+// can leave the lock held by a duplicate or a transient fork/exec child.
+// Explicitly release it before closing, on success and every error path.
+struct LockedFile(File);
+impl std::ops::Deref for LockedFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        // LOCK_UN; close remains the fallback if unlocking fails.
+        let _ = unsafe { flock(self.0.as_raw_fd(), 8) };
+    }
+}
+fn lock(f: File, write: bool) -> io::Result<LockedFile> {
     if unsafe { flock(f.as_raw_fd(), (if write { 2 } else { 1 }) | 4) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    Ok(LockedFile(f))
 }
 fn check_dir(d: &File, owner: u32, private: bool) -> io::Result<()> {
     let m = d.metadata()?;
@@ -81,7 +102,7 @@ fn file_ok(f: &File, owner: u32) -> io::Result<()> {
     }
     Ok(())
 }
-fn open_journal(d: &File, owner: u32, write: bool) -> io::Result<File> {
+fn open_journal(d: &File, owner: u32, write: bool) -> io::Result<LockedFile> {
     check_dir(d, owner, true)?;
     let path = fdpath(d).join(NAME);
     let f = match open_node(&path, false) {
@@ -107,7 +128,7 @@ fn open_journal(d: &File, owner: u32, write: bool) -> io::Result<File> {
         Err(e) => return Err(e),
     };
     file_ok(&f, owner)?;
-    lock(&f, write)?;
+    let f = lock(f, write)?;
     file_ok(&f, owner)?;
     Ok(f)
 }
@@ -186,7 +207,7 @@ fn append(f: &mut File, id: u64, action: &str, phase: &str) -> io::Result<()> {
     f.sync_all()
 }
 pub(crate) struct Receipt {
-    file: File,
+    file: LockedFile,
     id: u64,
     action: String,
 }
@@ -275,12 +296,17 @@ mod tests {
         let dir = open_root(&path).unwrap();
         let receipt = Receipt::begin_at(&dir, owner, "pause").unwrap();
         assert_eq!(receipt.id(), 0);
+        let retained = receipt.file.try_clone().unwrap();
         assert!(Receipt::begin_at(&dir, owner, "resume").is_err());
         assert!(receipt.finish("observed"));
+        // The duplicate stays open while another writer acquires the lock.
         let receipt = Receipt::begin_at(&dir, owner, "terminate").unwrap();
+        let abandoned = receipt.file.try_clone().unwrap();
         drop(receipt); // Simulated interrupted action, not a claim of delivery.
         let (c, _) = read(&mut open_journal(&dir, owner, false).unwrap()).unwrap();
         assert_eq!((c.attempts, c.observed, c.incomplete), (2, 1, 1));
+        drop(retained);
+        drop(abandoned);
         fs::hard_link(path.join(NAME), path.join("alias")).unwrap();
         assert!(Receipt::begin_at(&dir, owner, "resume").is_err());
         fs::remove_file(path.join("alias")).unwrap();
@@ -288,20 +314,13 @@ mod tests {
         fs::set_permissions(path.join(NAME), fs::Permissions::from_mode(0o644)).unwrap();
         assert!(Receipt::begin_at(&dir, owner, "resume").is_err());
         fs::set_permissions(path.join(NAME), fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(
-            path.join(NAME),
-            b"invalid
-",
-        )
-        .unwrap();
+        fs::write(path.join(NAME), b"invalid\n").unwrap();
         assert!(Receipt::begin_at(&dir, owner, "resume").is_err());
         let mut full = String::new();
         while full.len() as u64 <= LIMIT - RESERVED {
             let id = full.len();
             full.push_str(&format!(
-                "v1	{id}	1	pause	intent
-v1	{id}	2	pause	observed
-"
+                "v1\t{id}\t1\tpause\tintent\nv1\t{id}\t2\tpause\tobserved\n"
             ));
         }
         fs::write(path.join(NAME), &full).unwrap();
