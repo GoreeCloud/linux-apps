@@ -17,6 +17,8 @@ pub const MAX_BODY: usize = 1_048_576;
 pub const MAX_TITLE: usize = 1024;
 pub const MAX_ITEMS: usize = 100;
 pub const MAX_ITEM_BYTES: usize = 2048;
+pub const MAX_LABELS: usize = 16;
+pub const MAX_LABEL_BYTES: usize = 80;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +89,9 @@ pub struct Content {
     pub items: Vec<ChecklistItem>,
     #[serde(default)]
     pub color: Option<NoteColor>,
+    // None preserves existing associations for older CLI clients and drafts.
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
 }
 impl Content {
     // A recovery checkpoint may contain an incomplete note (including blank items).
@@ -105,6 +110,14 @@ impl Content {
                 .any(|i| i.text.len() > MAX_ITEM_BYTES || i.text.contains(['\0', '\n', '\r']))
         {
             return Err(invalid("draft exceeds bounds or has invalid structure"));
+        }
+        if self.labels.as_ref().is_some_and(|labels| {
+            labels.len() > MAX_LABELS
+                || labels
+                    .iter()
+                    .any(|l| l.len() > MAX_LABEL_BYTES || l.chars().any(char::is_control))
+        }) {
+            return Err(invalid("draft labels exceed bounds"));
         }
         Ok(())
     }
@@ -140,6 +153,9 @@ impl Content {
             }
         };
         validate(&self.title, &body)?;
+        if let Some(labels) = &self.labels {
+            normalize_labels(labels)?;
+        }
         Ok(body)
     }
 }
@@ -197,6 +213,7 @@ pub struct Note {
     pub items: Vec<ChecklistItem>,
     pub item_count: i64,
     pub checked_count: i64,
+    pub labels: Vec<String>,
 }
 
 pub struct Store(Connection);
@@ -274,6 +291,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         })?,
         item_count: r.get(10)?,
         checked_count: r.get(11)?,
+        labels: serde_json::from_str(&r.get::<_, String>(12)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
+        })?,
     })
 }
 
@@ -322,7 +342,7 @@ impl Store {
             tx.execute_batch(include_str!("../migrations/001.sql"))?;
             tx.pragma_update(None, "application_id", APP_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=3).contains(&version) || id != APP_ID {
+        } else if !(1..=4).contains(&version) || id != APP_ID {
             return Err(invalid("unsupported or unrecognized database"));
         }
         if version < 2 {
@@ -332,6 +352,10 @@ impl Store {
         if version < 3 {
             tx.execute_batch(include_str!("../migrations/003.sql"))?;
             tx.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("../migrations/004.sql"))?;
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
         Ok(Self(c))
@@ -495,6 +519,91 @@ impl Store {
             .query_map(params![phrase, LIMIT], row)?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
+    pub fn set_labels(&self, id: i64, revision: i64, labels: &[String]) -> Result<Note> {
+        let tx = self.0.unchecked_transaction()?;
+        if tx.execute(
+            "UPDATE notes SET revision=revision+1 WHERE id=?1 AND revision=?2 AND trashed=0",
+            params![id, revision],
+        )? != 1
+        {
+            return Err(invalid("note missing, trashed or revision conflict"));
+        }
+        replace_labels(&tx, id, labels)?;
+        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note unavailable"))?;
+        tx.commit()?;
+        Ok(note)
+    }
+    pub fn labels(&self) -> Result<Vec<LabelCount>> {
+        let mut stmt=self.0.prepare("SELECT l.path,count(*) FROM labels l JOIN note_labels nl ON nl.label_id=l.id JOIN notes n ON n.id=nl.note_id WHERE n.trashed=0 GROUP BY l.id ORDER BY l.path LIMIT 200")?;
+        Ok(stmt
+            .query_map([], |r| {
+                Ok(LabelCount {
+                    path: r.get(0)?,
+                    count: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn filtered(&self, filter: &NoteFilter, preview: bool) -> Result<Vec<Note>> {
+        let state = match filter.view.as_str() {
+            "active" => "n.archived=0 AND n.trashed=0",
+            "archive" => "n.archived=1 AND n.trashed=0",
+            "trash" => "n.trashed=1",
+            _ => return Err(invalid("unknown view")),
+        };
+        let phrase = filter
+            .query
+            .as_ref()
+            .map(|q| {
+                let q = q.trim();
+                if q.is_empty() || q.len() > 256 || q.contains('\0') {
+                    return Err(invalid("search requires 1–256 bytes without NUL"));
+                }
+                Ok(format!("\"{}\"", q.replace('"', "\"\"")))
+            })
+            .transpose()?;
+        let label = filter
+            .label
+            .as_ref()
+            .map(|v| normalize_label(v))
+            .transpose()?;
+        let source = if phrase.is_some() {
+            "note_fts JOIN notes n ON n.id=note_fts.rowid"
+        } else {
+            "notes n"
+        };
+        let search = if phrase.is_some() {
+            "note_fts MATCH ?1"
+        } else {
+            "?1 IS NULL"
+        };
+        let order = if filter.view == "active" {
+            "n.pinned DESC,n.id DESC"
+        } else {
+            "n.id DESC"
+        };
+        let sql = format!(
+            "SELECT {} FROM {source} WHERE {state} AND {search}
+            AND (?2 IS NULL OR EXISTS(SELECT 1 FROM note_labels nl JOIN labels l ON l.id=nl.label_id
+            WHERE nl.note_id=n.id AND (l.path=?2 OR substr(l.path,1,length(?2)+1)=?2||'/')))
+            AND (?3 IS NULL OR n.kind=?3) AND (?4 IS NULL OR n.color=?4)
+            ORDER BY {order} LIMIT ?5",
+            select_fields(preview)
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        Ok(stmt
+            .query_map(
+                params![
+                    phrase,
+                    label,
+                    filter.kind.as_ref().map(NoteKind::as_str),
+                    filter.color.as_ref().map(NoteColor::as_str),
+                    LIMIT
+                ],
+                row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
     pub fn check(&self) -> Result<()> {
         let result: String = self.0.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         if result != "ok" {
@@ -519,7 +628,8 @@ fn select_fields(preview: bool) -> String {
     format!("n.id,n.title,{body},n.pinned,n.archived,n.trashed,n.revision,n.kind,n.color,
         (SELECT json_group_array(json_object('text',item_text,'checked',json(CASE checked WHEN 1 THEN 'true' ELSE 'false' END))) FROM (SELECT {text} AS item_text,checked FROM checklist_items WHERE note_id=n.id ORDER BY position LIMIT {limit})),
         (SELECT count(*) FROM checklist_items WHERE note_id=n.id),
-        (SELECT count(*) FROM checklist_items WHERE note_id=n.id AND checked=1)")
+        (SELECT count(*) FROM checklist_items WHERE note_id=n.id AND checked=1),
+        (SELECT json_group_array(path) FROM (SELECT l.path FROM note_labels nl JOIN labels l ON l.id=nl.label_id WHERE nl.note_id=n.id ORDER BY l.path))")
 }
 fn get_note(c: &Connection, id: i64) -> Result<Option<Note>> {
     let sql = format!("SELECT {} FROM notes n WHERE n.id=?1", select_fields(false));
@@ -578,6 +688,9 @@ fn create_on(c: &Connection, content: &Content) -> Result<Note> {
         |r| r.get(0),
     )?;
     replace_items(c, id, &content.items)?;
+    if let Some(labels) = &content.labels {
+        replace_labels(c, id, labels)?;
+    }
     get_note(c, id)?.ok_or_else(|| invalid("note missing after create"))
 }
 fn update_on(c: &Connection, id: i64, revision: i64, content: &Content) -> Result<Note> {
@@ -586,5 +699,71 @@ fn update_on(c: &Connection, id: i64, revision: i64, content: &Content) -> Resul
         return Err(invalid("note missing, trashed, kind mismatch or revision conflict"));
     }
     replace_items(c, id, &content.items)?;
+    if let Some(labels) = &content.labels {
+        replace_labels(c, id, labels)?;
+    }
     get_note(c, id)?.ok_or_else(|| invalid("note unavailable"))
+}
+
+#[derive(Debug, Serialize)]
+pub struct LabelCount {
+    pub path: String,
+    pub count: i64,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteFilter {
+    pub view: String,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub kind: Option<NoteKind>,
+    #[serde(default)]
+    pub color: Option<NoteColor>,
+}
+fn normalize_label(path: &str) -> Result<String> {
+    if path.len() > MAX_LABEL_BYTES || path.chars().any(|c| c.is_control() || c == ',') {
+        return Err(invalid(
+            "label path too long or contains invalid characters",
+        ));
+    }
+    let segments: Vec<&str> = path.split('/').map(str::trim).collect();
+    if segments.is_empty()
+        || segments.len() > 4
+        || segments
+            .iter()
+            .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
+        return Err(invalid("label requires 1–4 nonempty path segments"));
+    }
+    Ok(segments.join("/"))
+}
+fn normalize_labels(labels: &[String]) -> Result<Vec<String>> {
+    if labels.len() > MAX_LABELS {
+        return Err(invalid("at most 16 labels per note"));
+    }
+    let mut out = labels
+        .iter()
+        .map(|v| normalize_label(v))
+        .collect::<Result<Vec<_>>>()?;
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+fn replace_labels(c: &Connection, id: i64, labels: &[String]) -> Result<()> {
+    let labels = normalize_labels(labels)?;
+    c.execute("DELETE FROM note_labels WHERE note_id=?1", [id])?;
+    for path in labels {
+        c.execute(
+            "INSERT INTO labels(path) VALUES(?1) ON CONFLICT(path) DO NOTHING",
+            [&path],
+        )?;
+        c.execute(
+            "INSERT INTO note_labels(note_id,label_id) SELECT ?1,id FROM labels WHERE path=?2",
+            params![id, path],
+        )?;
+    }
+    Ok(())
 }

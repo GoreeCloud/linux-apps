@@ -1,6 +1,6 @@
 # Noteflow
 
-Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.3 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
+Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.4 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
 
 ## Native local build
 
@@ -19,11 +19,15 @@ Dependency acquisition and SDK installation are build-time operations, not appli
 
 ## Verified candidate scope
 
-- SQLite 3.54.1 with application ID/version, transactions and FTS5 literal phrase search. Schema 3 upgrades schema 1 or 2 in an immediate transaction; preserves existing text notes, checklists, revisions, colors and search entries. Older binaries reject schema 3; do not downgrade an upgraded data directory. Compare-and-set revisions prevent stale edits. Create/edit, show/list, pin/unpin, archive/unarchive, logical trash/restore, quick_check.
+- SQLite 3.54.1 with application ID/version, transactions and FTS5 literal phrase search. Schema 4 upgrades schemas 1–3 in an immediate transaction; preserves existing notes, checklists, revisions, colors, search entries and recovery drafts. Older binaries reject schema 4; do not downgrade an upgraded data directory. Compare-and-set revisions prevent stale edits. Create/edit, show/list, pin/unpin, archive/unarchive, logical trash/restore, quick_check.
 - Native QML variable-height shortest-column packing, separate pinned and other notes, alternate sequential list, compact editor, explicit save/discard, local search, archive/trash views. User-selected neutral, Iris, Lagoon, Ember or Moss colors use GC UI candidate accent-container/foreground roles. Flat checklists support add/edit/remove/reorder and completion state in the editor, and read-only checked-item previews with counts in masonry. Up to 100 single-line items (2048 UTF-8 bytes each), first six previews (120 characters each). Kind conversion and nested items are not implemented. Checklist search indexes item text through a derived body; updates and items commit atomically. Core reads the full note on open; previews are bounded to 600 Unicode code points. Maximum 200 notes/search results; no pagination or virtualization yet. This is the first FlowGrid increment, not the complete engine.
 - Asynchronous fixed adjacent Rust process, typed local JSON over stdin/stdout (GUI titles and note bodies not in process arguments), one operation at a time and bounded input/output/time. No shell or remote listener. CXX-Qt remains a future qualification decision; this bridge follows the monorepo's established native process pattern.
 - Private app directory mode 0700, DB file mode 0600, same-owner regular single-link file and symlink checks. This is **plaintext storage**, not encrypted or hardened against hostile same-user filesystem paths. XDG_DATA_HOME or HOME/.local/share/noteflow. No root runtime or permanent deletion. Save feedback follows confirmed transaction commit; timed-out writes require refresh/reconciliation before retry.
 - Neutral GC UI candidate tokens from gc-ui token blob bb9a80f0bcf3c0718befdf12de72ab2702ecd045 (MIT). Native token adoption, branded icon/window nodes, dark mode, accessibility and reference-based VFS still pending.
+
+## Local labels and filtering
+
+Assign up to 16 comma-separated label paths per note in the editor. Paths have 1–4 nonempty slash-separated segments, at most 80 UTF-8 bytes; segments are trimmed, case-sensitive, and duplicates collapse on commit. A filter for Work includes Work and Work/Projects, not Workplace or work. Labels are stored in normalized relational tables and assigned transactionally with note content; ordinary CLI edits that omit labels preserve associations. Recovery drafts include label edits. Choose a label or enter a parent path and combine it with literal phrase search, note type and color, in Notes, Archive or Trash. Filters execute before the 200-result cap. The picker and CLI label list show at most 200 assigned paths on non-trashed notes (including archived notes). Parent paths are implicit, not separate tree nodes. A global rename/delete operation, full hierarchy navigator, saved queries and pagination are not implemented. The UI supports clearing associations through the note editor; no notes are permanently removed.
 
 ## Local draft recovery
 
@@ -47,6 +51,14 @@ target/debug/noteflow --data-dir "$d" note color ID REVISION moss
 printf '%s' '[{"text":"Tea","checked":true},{"text":"Coffee","checked":true}]' | target/debug/noteflow --data-dir "$d" checklist edit ID CURRENT_REVISION Groceries
 ```
 
-The local inspection command `noteflow --data-dir "$d" draft show` returns the recovery slot and generation as JSON. Treat this output as private content. See `--help` for commands. JSON on success, errors exit 1; CLI list/search return full content for up to 200 records. Use synthetic inputs during development. Direct CLI title/search arguments may be observable to same-user processes; desktop uses stdin. No real data was created during qualification. No permanent delete, automatic publication of edits, nested checklists, labels, reminders, media, encryption, version history, imports/exports, offline AI, package, installation or release is verified. No network-denied containment certification; synthetic self-test syscall trace is limited evidence.
+Label and filter commands (synthetic inputs, use the returned ID and revision):
+
+```sh
+printf '%s' '["Work/Projects","Ideas"]' | target/debug/noteflow --data-dir "$d" label set ID REVISION
+target/debug/noteflow --data-dir "$d" label list
+printf '%s' '{"view":"active","label":"Work","query":"coffee","kind":"text","color":"neutral"}' | target/debug/noteflow --data-dir "$d" filter
+```
+
+The local inspection command `noteflow --data-dir "$d" draft show` returns the recovery slot and generation as JSON. Treat this output as private content. See `--help` for commands. JSON on success, errors exit 1; CLI list/search return full content for up to 200 records. Use synthetic inputs during development. Direct CLI title/search arguments may be observable to same-user processes; desktop uses stdin. No real data was created during qualification. No permanent delete, automatic publication of edits, nested checklists, global label management, saved searches, reminders, media, encryption, version history, imports/exports, offline AI, package, installation or release is verified. No network-denied containment certification; synthetic self-test syscall trace is limited evidence.
 
 MIT first-party code, existing root license unchanged. See THIRD_PARTY_NOTICES.md and CHANGELOG.md.

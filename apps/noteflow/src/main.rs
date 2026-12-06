@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 use noteflow::{
-    ChecklistItem, Content, Draft, MAX_BODY, NoteColor, NoteKind, Result, Store, default_directory,
+    ChecklistItem, Content, Draft, MAX_BODY, NoteColor, NoteFilter, NoteKind, Result, Store,
+    default_directory,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  filter (JSON view/query/label/kind/color from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -42,6 +43,15 @@ fn number(s: &str) -> Result<i64> {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Filter {
+        filter: NoteFilter,
+    },
+    Labels,
+    SetLabels {
+        id: i64,
+        revision: i64,
+        labels: Vec<String>,
+    },
     DraftLoad,
     DraftCheckpoint {
         generation: i64,
@@ -75,6 +85,8 @@ enum Request {
         items: Vec<ChecklistItem>,
         #[serde(default)]
         color: Option<NoteColor>,
+        #[serde(default)]
+        labels: Option<Vec<String>>,
     },
     Edit {
         id: i64,
@@ -88,6 +100,8 @@ enum Request {
         items: Vec<ChecklistItem>,
         #[serde(default)]
         color: Option<NoteColor>,
+        #[serde(default)]
+        labels: Option<Vec<String>>,
     },
     State {
         id: i64,
@@ -105,6 +119,15 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| "invalid local request")?;
     let store = Store::open(&dir)?;
     match request {
+        Request::Filter { filter } => output(
+            &serde_json::json!({"notes":store.filtered(&filter,true)?,"labels":store.labels()?}),
+        ),
+        Request::Labels => output(&store.labels()?),
+        Request::SetLabels {
+            id,
+            revision,
+            labels,
+        } => output(&store.set_labels(id, revision, &labels)?),
         Request::DraftLoad => output(&store.draft()?),
         Request::DraftCheckpoint { generation, draft } => {
             output(&store.checkpoint(generation, &draft)?)
@@ -124,12 +147,14 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
             kind,
             items,
             color,
+            labels,
         } => output(&store.create_content(&Content {
             title,
             body,
             kind,
             items,
             color,
+            labels,
         })?),
         Request::Edit {
             id,
@@ -139,6 +164,7 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
             kind,
             items,
             color,
+            labels,
         } => output(&store.update_content(
             id,
             revision,
@@ -148,6 +174,7 @@ fn ui_request(dir: std::path::PathBuf) -> Result<()> {
                 kind,
                 items,
                 color,
+                labels,
             },
         )?),
         Request::State {
@@ -200,6 +227,9 @@ fn run() -> Result<()> {
             _,
         ]
         | ["search", _]
+        | ["label", "list"]
+        | ["label", "set", _, _]
+        | ["filter"]
         | ["draft", "show"]
         | ["database", "check"] => {}
         _ => return Err("invalid command; use --help".into()),
@@ -225,6 +255,17 @@ fn run() -> Result<()> {
         ["note", "list", view] => output(&s.list(view)?),
         ["note", action, id, rev] => output(&s.state(number(id)?, number(rev)?, action)?),
         ["search", q] => output(&s.search(q)?),
+        ["label", "list"] => output(&s.labels()?),
+        ["label", "set", id, revision] => {
+            let labels: Vec<String> =
+                serde_json::from_str(&body()?).map_err(|_| "invalid label JSON")?;
+            output(&s.set_labels(number(id)?, number(revision)?, &labels)?)
+        }
+        ["filter"] => {
+            let filter: NoteFilter =
+                serde_json::from_str(&body()?).map_err(|_| "invalid filter JSON")?;
+            output(&s.filtered(&filter, false)?)
+        }
         ["draft", "show"] => output(&s.draft()?),
         ["database", "check"] => {
             s.check()?;

@@ -1,5 +1,9 @@
 # Noteflow changelog
 
+## 0.1.0-dev.4 — development candidate
+
+Schema 4 adds normalized many-to-many labels, implicit nested paths, label-aware draft recovery, label catalogue and combined local filtering by view, literal search phrase, label, type and color. CLI label list/set and filter commands. No new dependencies or release claim.
+
 ## 0.1.0-dev.3 — development candidate
 
 Schema 3 adds a single local draft recovery slot with generation checks. Periodic editor draft checkpoints, restart recovery, explicit save/discard, keep-draft-and-quit, save-as-copy, and atomic revision-safe commit. No automatic note publication, encryption, installation or release claim. No new dependencies.

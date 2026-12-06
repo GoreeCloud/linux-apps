@@ -64,7 +64,7 @@ Item {
             height:implicitHeight
             onImplicitHeightChanged:root.schedule()
             Accessible.name:modelData.title||"Untitled note"
-            Accessible.description:(modelData.kind==="checklist" ? modelData.checked_count+" of "+modelData.item_count+" completed. " : "")+modelData.body
+            Accessible.description:(modelData.kind==="checklist" ? modelData.checked_count+" of "+modelData.item_count+" completed. " : "")+modelData.body+(modelData.labels.length?" Labels: "+modelData.labels.join(", "):"")
             property color noteInk:noteColors.ink(modelData.color)
             onClicked:root.opened(modelData)
             background:Rectangle{
@@ -133,6 +133,17 @@ Item {
                             }
                         }
                     }
+                }
+                Text {
+                    width:parent.width
+                    visible:tile.modelData.labels.length>0
+                    text:tile.modelData.labels.map(l=>"#"+l).join("  ·  ")
+                    textFormat:Text.PlainText
+                    color:tile.noteInk
+                    font.pixelSize:12
+                    wrapMode:Text.Wrap
+                    maximumLineCount:2
+                    elide:Text.ElideRight
                 }
                 Text{
                     width:parent.width
