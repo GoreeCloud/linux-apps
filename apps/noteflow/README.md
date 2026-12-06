@@ -1,6 +1,6 @@
 # Noteflow
 
-Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.9 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
+Native Linux-only, offline-only quick notes with Pinterest-style variable-height masonry as the default. **0.1.0-dev.10 development candidate**, not a Stable release. Core and native offscreen smoke are implemented, not production-qualified.
 
 ## Native local build
 
@@ -40,6 +40,10 @@ Text capture includes an explicit **Append clipboard text** action. No clipboard
 CLI: `noteflow capture [TITLE]` reads bounded UTF-8 text from stdin and commits one local note explicitly. This independent CLI mutation never changes an existing recovery draft. Title on argv may be visible to same-user process inspection; use stdin for note body and avoid sensitive titles. This candidate uses plaintext storage and is not production-qualified.
 
 Eight isolated native capture self-tests cover text and explicit clipboard append, checklist, stored recovery overriding checklist startup, keep-and-quit, confirmed discard, empty clipboard, multibyte oversize, and NUL input. Offscreen-only test modes use private temporary fixture directories and synthetic clipboard data, never the live desktop clipboard. These are programmatic smoke tests, not physical input, compositor shortcut or installation acceptance.
+
+## FlowStick — detachable local snapshot
+
+From a clean, committed active note editor choose **Detach**. One resizable desktop window displays a bounded plain-text/checklist snapshot, using the note's existing palette. The editor closes without writing; an existing snapshot is replaced. The optional On top control requests compositor behavior, not a guarantee. Open editor dismisses the snapshot and retrieves the current note using the same revision-safe editor; unsaved/recovered drafts block detachment and reopening. In-app note mutations dismiss the snapshot. CLI changes are not observed automatically; the view is explicitly labeled a snapshot. Closing it does not modify notes. No persistence across restart, multi-window editing, background process, placement/opacity restoration or new dependency. Physical compositor and accessibility qualification remain pending.
 
 ## Native single-instance activation
 

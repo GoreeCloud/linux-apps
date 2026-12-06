@@ -319,7 +319,29 @@ ApplicationWindow {
     property real testFirstHeight:0
     property var testTopIds:[]
     property var testFocusedId:null
+    // FlowStick v1 is a session-only, read-only snapshot. All edits use the
+    // existing revision/generation checked editor, never a second writer.
+    function detachNote(){
+        if(compactCapture||!editor.visible||!editing||editing.trashed||editing.archived||
+           dirty||draftPresent||localBridge.busy||!draftReady||recoveryBlocked)return false
+        sticky.present(editing)
+        editor.close()
+        return true
+    }
+    property bool stickyCanReopen:!localBridge.busy&&!editor.visible&&!draftPresent&&draftReady&&!recoveryBlocked&&
+        !collectionDialog.visible&&!treeDialog.visible&&!impactDialog.visible&&!discardConfirm.visible&&
+        !reloadConfirm.visible&&!collectionUpdateConfirm.visible&&!collectionRemoveConfirm.visible
+    function reopenSticky(id){
+        if(!stickyCanReopen||!sticky.note||sticky.note.id!==id)return
+        sticky.dismiss()
+        win.show();win.raise();win.requestActivate()
+        openNote({id:id})
+    }
     function send(r){
+        // Drop snapshots before local note or organization mutations. External
+        // CLI changes are not observed until explicit reopen; never auto-write.
+        if(["create","edit","state","draft_commit","set_labels","label_apply"].includes(r.action))
+            sticky.dismiss()
         if(!localBridge.request(r)){status="Local operation unavailable or busy.";return false}
         return true
     }
@@ -377,6 +399,13 @@ ApplicationWindow {
     }
     onClosing:function(close){
         if(localBridge.busy||editor.visible){close.accepted=false;status="Finish the local operation, save, keep draft and quit, or discard."}
+        else sticky.dismiss()
+    }
+    StickyWindow {
+        id:sticky
+        transientParent:null
+        editAvailable:win.stickyCanReopen
+        onEditRequested:function(noteId){win.reopenSticky(noteId)}
     }
     Component.onCompleted: {
         if(selfTest){testStep=1;send({action:"create",title:"Synthetic A",body:"Coffee and ideas"})}
@@ -546,7 +575,7 @@ ApplicationWindow {
                 if(testStep===78){
                     if(result.labels.join(",")!=="Shopping"||result.body!==testChecklist.body||result.revision!==testChecklist.revision+1||!result.archived){Qt.exit(48);return}
                     treeDialog.close()
-                    console.log("Noteflow desktop self-test passed: previous workflows, nested label navigation, previewed rename and association-only removal.")
+                    console.log("Noteflow desktop self-test passed: prior workflows, hierarchical labels and FlowStick text/checklist snapshots, fresh reopen and dirty rejection.")
                     Qt.exit(0);return
                 }
                 if(testStep===1){testNote=result;testStep=2;send({action:"create",title:"Synthetic B",body:"A long note with several lines.\nSecond line.\nThird line.\nFourth line."});return}
@@ -560,7 +589,16 @@ ApplicationWindow {
                     geometryTimer.start();return
                 }
                 if(testStep===5){if(result.body!=="Coffee and ideas"){Qt.exit(6);return}
+                    loadEditor(result)
+                    if(!detachNote()||!sticky.visible||sticky.note.id!==result.id||sticky.preview!=="Coffee and ideas"||editor.visible){Qt.exit(81);return}
+                    testStep=85;reopenSticky(result.id)
+                    if(sticky.visible||sticky.note!==null){Qt.exit(82);return}
+                    return
+                }
+                if(testStep===85){
+                    if(action!=="show"||result.id!==testNote.id||result.body!=="Coffee and ideas"){Qt.exit(86);return}
                     loadEditor(result);bodyField.text="Updated tea note";colorChoice.currentIndex=1
+                    if(detachNote()||sticky.visible){Qt.exit(83);return}
                     if(!dirty){Qt.exit(10);return}
                     testStep=6;win.save();return}
                 if(testStep===6){editor.close();testStep=7;send({action:"search",query:"tea"});return}
@@ -578,6 +616,8 @@ ApplicationWindow {
                 if(testStep===31){
                     loadEditor(result)
                     if(dirty||listItems.count!==2){Qt.exit(12);return}
+                    if(!detachNote()||!sticky.visible||!sticky.preview.includes("Purchase beans")||!sticky.preview.includes("Review agenda")){Qt.exit(84);return}
+                    sticky.dismiss();win.requestActivate();loadEditor(result)
                     listItems.setProperty(0,"done",true);listItems.move(0,1,1);changedItems()
                     if(!dirty){Qt.exit(13);return}
                     testStep=32;save();return
@@ -1003,6 +1043,10 @@ ApplicationWindow {
             }
             RowLayout{
                 visible:!compactCapture&&editing!==null&&!recovered;Layout.fillWidth:true
+                Button{text:"Detach";visible:editing!==null&&!editing.trashed&&!editing.archived
+                    enabled:editorWritable&&!dirty&&!draftPresent&&!recoveryBlocked
+                    Accessible.name:"Open read-only FlowStick desktop note"
+                    onClicked:detachNote()}
                 Button{text:editing&&editing.pinned?"Unpin":"Pin";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty&&!draftPresent;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.pinned?"unpin":"pin"})}
                 Button{text:editing&&editing.archived?"Unarchive":"Archive";visible:editing!==null&&!editing.trashed;enabled:!localBridge.busy&&!dirty&&!draftPresent;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.archived?"unarchive":"archive"})}
                 Button{text:editing&&editing.trashed?"Restore":"Trash";enabled:!localBridge.busy&&!dirty&&!draftPresent&&editing!==null;onClicked:win.send({action:"state",id:editing.id,revision:editing.revision,operation:editing.trashed?"restore":"trash"})}
