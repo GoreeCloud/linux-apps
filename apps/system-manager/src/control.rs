@@ -278,7 +278,19 @@ pub fn execute(pid: u32, start: u64, action: &str, expected: &str) -> Option<Str
     {
         return None;
     }
-    if !send(&fd, signal) {
+    // Persist a minimal intent before attempting a signal. The exclusive
+    // journal lock is held across the action and bounded observation.
+    let receipt = crate::audit::Receipt::begin(action).ok()?;
+    let receipt_id = receipt.id();
+    // Disk I/O can take time: repeat the target check after journaling.
+    let ready = eligible(pid, uid).is_some_and(|i| {
+        i.start == start
+            && i.parent == first.parent
+            && allowed_action(action, i.state)
+            && token(pid, uid, &i, action).as_deref() == Some(expected)
+    });
+    if !ready || !send(&fd, signal) {
+        receipt.finish("refused");
         return None;
     }
     let deadline = Instant::now() + Duration::from_millis(500);
@@ -300,7 +312,8 @@ pub fn execute(pid: u32, start: u64, action: &str, expected: &str) -> Option<Str
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    Some(format!("{{\"schema_version\":1,\"kind\":\"process_control\",\"pid\":{pid},\"start_ticks\":{start},\"action\":\"{action}\",\"signal_sent\":true,\"state_observed\":{observed}}}"))
+    let audit_recorded = receipt.finish(if observed { "observed" } else { "unconfirmed" });
+    Some(format!("{{\"schema_version\":1,\"kind\":\"process_control\",\"pid\":{pid},\"start_ticks\":{start},\"action\":\"{action}\",\"signal_sent\":true,\"state_observed\":{observed},\"receipt_id\":{receipt_id},\"audit_recorded\":{audit_recorded}}}"))
 }
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub fn execute(_: u32, _: u64, _: &str, _: &str) -> Option<String> {
