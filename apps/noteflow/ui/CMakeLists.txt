@@ -9,7 +9,7 @@ if(NOT IS_ABSOLUTE "${NOTEFLOW_CLI}" OR NOT EXISTS "${NOTEFLOW_CLI}")
   message(FATAL_ERROR "Build Rust first and provide NOTEFLOW_CLI")
 endif()
 qt_add_executable(noteflow-desktop main.cpp Activation.h)
-qt_add_resources(noteflow-desktop "noteflow_ui" PREFIX "/" FILES Main.qml Masonry.qml NotePalette.qml NoteTile.qml)
+qt_add_resources(noteflow-desktop "noteflow_ui" PREFIX "/" FILES Main.qml Masonry.qml NotePalette.qml NoteTile.qml StickyWindow.qml)
 target_link_libraries(noteflow-desktop PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
 add_custom_command(TARGET noteflow-desktop POST_BUILD
  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${NOTEFLOW_CLI}" "$<TARGET_FILE_DIR:noteflow-desktop>/noteflow")
