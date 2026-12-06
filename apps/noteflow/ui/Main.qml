@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id:win
     width:captureMode?560:1080;height:captureMode?510:740;minimumWidth:480;minimumHeight:420
-    title:captureMode?"FlowCapture · Noteflow":"Noteflow"
+    title:compactCapture?"FlowCapture · Noteflow":"Noteflow"
     visible:true
     property color canvas:"#F7F7F7"
     property color surface:"#FFFFFF"
@@ -234,7 +234,7 @@ ApplicationWindow {
     }
     Timer {
         interval:850;repeat:true
-        running:editor.visible&&draftReady&&(!selfTest||testStep===39)
+        running:editor.visible&&draftReady&&!activationTest&&(!selfTest||testStep===39)
         onTriggered:{
             if(!localBridge.busy&&!recoveryBlocked&&editorWritable&&(dirty||draftPresent)
               &&snapshotKey(snapshot())!==acknowledgedSnapshot)checkpoint("auto",false)
@@ -268,6 +268,49 @@ ApplicationWindow {
             (noteKind==="checklist" ? (itemVersion>=0&&!sameItems()) : bodyField.text!==editing.body)
         : titleField.text.length>0 || bodyField.text.length>0 || colorChoice.currentIndex!==0 || labelEditor.text.trim().length>0 ||
             (noteKind==="checklist"&&itemVersion>=0&&checklistItems().some(i=>i.text.length>0||i.checked))))
+    property int activationStep:0
+    function runActivationTest(){
+        if(!activationTest||activationStep!==0)return
+        if(compactCapture){
+            if(!editor.visible||noteKind!=="text"){Qt.exit(71);return}
+            bodyField.text="Activation retained this draft"
+            activationStep=2
+            if(!activationHarness.launch("checklist"))Qt.exit(72)
+        }else{
+            activationStep=1
+            if(!activationHarness.launch("text"))Qt.exit(73)
+        }
+    }
+    Connections {
+        target:activationHarness
+        function onCompleted(code,message){
+            if(!activationTest)return
+            if(activationStep===5){
+                if(code!==3||!discardConfirm.visible||bodyField.text!=="Activation retained this draft"){Qt.exit(80);return}
+                discardConfirm.close()
+                activationStep=3
+                if(!activationHarness.launch("workspace"))Qt.exit(78)
+                return
+            }
+            if(code!==0){console.log("Activation peer failed",code,message);Qt.exit(74);return}
+            if(activationStep===1){
+                if(!editor.visible||noteKind!=="text"||compactCapture){Qt.exit(75);return}
+                bodyField.text="Activation retained this draft"
+                activationStep=2
+                if(!activationHarness.launch("checklist"))Qt.exit(76)
+            }else if(activationStep===2){
+                if(!editor.visible||noteKind!=="text"||bodyField.text!=="Activation retained this draft"||!message.includes("existing editor retained")){Qt.exit(77);return}
+                // A modal confirmation must not be displaced by activation.
+                discardConfirm.open()
+                activationStep=5
+                if(!activationHarness.launch("workspace"))Qt.exit(78)
+            }else if(activationStep===3){
+                if(compactCapture||!editor.visible||bodyField.text!=="Activation retained this draft"){Qt.exit(79);return}
+                activationStep=4
+                save(false)
+            }
+        }
+    }
     property int testStep:0
     property var testNote:null
     property var testChecklist:null
@@ -284,6 +327,24 @@ ApplicationWindow {
         if(!draftReady)return
         activeCollectionName=""
         requestPage(filterRequest(),[null])
+    }
+    function activateFromPeer(intent){
+        if(!draftReady||localBridge.busy||collectionDialog.visible||treeDialog.visible||
+           impactDialog.visible||discardConfirm.visible||reloadConfirm.visible||
+           collectionUpdateConfirm.visible||collectionRemoveConfirm.visible)return "BUSY"
+        if(intent==="W"){
+            if(compactCapture){compactCapture=false;win.width=1080;win.height=740}
+            if(editor.visible){status="Existing editor retained";return "EXISTING"}
+            refresh();return "OK"
+        }
+        if(intent!=="T"&&intent!=="C")return "BUSY"
+        if(editor.visible||draftPresent){
+            status="Existing editor retained; finish it before starting another capture"
+            return "EXISTING"
+        }
+        newNote(intent==="C"?"checklist":"text")
+        if(noteKind==="text")bodyField.forceActiveFocus()
+        return editor.visible?"OK":"BUSY"
     }
     function openNote(n){if(!draftReady||draftPresent)return;send({action:"show",id:n.id})}
     function newNote(kind){
@@ -332,7 +393,7 @@ ApplicationWindow {
                 }
                 if(action.indexOf("collection")===0&&collectionDialog.visible)
                     collectionError.text="Local collection operation failed. Refresh the list; names must be unique and revisions current."
-                if(selfTest||captureTest.length)Qt.exit(4)
+                if(selfTest||captureTest.length||activationTest)Qt.exit(4)
                 return
             }
             if(action==="draft_load"){
@@ -346,6 +407,7 @@ ApplicationWindow {
                 if(result.draft)recoverDraft(result.draft)
                 else if(compactCapture)newNote(captureKind)
                 else refresh()
+                if(activationTest&&compactCapture)runActivationTest()
                 if(captureTest.length){
                     if(!editor.visible){Qt.exit(50);return}
                     if(captureTest==="recovery"||captureTest==="discard"){
@@ -402,6 +464,7 @@ ApplicationWindow {
                 recovered=false;recoveryBlocked=false;pendingDraft=null
                 const wasNew=!editing||pendingCopy
                 result=result.note
+                if(activationTest&&activationStep===4){finishEditor();Qt.quit();return}
                 if(compactCapture){finishEditor();Qt.quit();return}
                 action=wasNew?"create":"edit"
             }
@@ -603,6 +666,7 @@ ApplicationWindow {
                 else refresh()
             }else if(action==="page"){
                 acceptPage(result)
+                if(activationTest&&activationStep===0)runActivationTest()
             }else if(action==="list"||action==="search"){
                 notes=result;appliedQuery=pendingQuery;status=notes.length===200?"Showing first 200 notes · local only":"Stored locally · "+notes.length+" notes"
             }else if(action==="show"){

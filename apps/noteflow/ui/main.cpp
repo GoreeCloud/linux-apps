@@ -13,6 +13,9 @@
 #include <QFileInfo>
 #include <QDir>
 #include <memory>
+#include <QWindow>
+#include <QPointer>
+#include "Activation.h"
 
 class LocalBridge final : public QObject {
     Q_OBJECT
@@ -93,6 +96,35 @@ private:
     bool busy_=false;
 };
 
+// Test-only peer process driver. Exposed only to isolated offscreen scenarios.
+class ActivationHarness final : public QObject {
+    Q_OBJECT
+public:
+    explicit ActivationHarness(bool enabled,QObject *parent=nullptr):QObject(parent),enabled_(enabled){
+        connect(&peer_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int code,QProcess::ExitStatus status){
+            const auto log=peer_.readAllStandardError()+peer_.readAllStandardOutput();
+            emit completed(status==QProcess::NormalExit?code:99,QString::fromUtf8(log.left(256)));
+        });
+        connect(&peer_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
+            if(e==QProcess::FailedToStart)emit completed(99,{});
+        });
+    }
+    Q_INVOKABLE bool launch(const QString &mode){
+        if(!enabled_||peer_.state()!=QProcess::NotRunning)return false;
+        QStringList args;
+        if(mode=="text")args<<"--capture";
+        else if(mode=="checklist")args<<"--capture-checklist";
+        else if(mode!="workspace")return false;
+        peer_.start(QCoreApplication::applicationFilePath(),args);
+        return true;
+    }
+signals:
+    void completed(int code,QString message);
+private:
+    QProcess peer_;
+    bool enabled_;
+};
+
 // Test-only direct request helper. Private temporary fixtures only.
 static QJsonDocument fixtureRequest(const QJsonObject &request) {
     QProcess child;
@@ -113,6 +145,7 @@ int main(int argc,char **argv){
     QQuickStyle::setStyle("Basic");
     const auto args=app.arguments();
     const bool test=args.contains("--self-test");
+    const bool activationTest=args.contains("--self-test-activation");
     QString captureTest;
     const QStringList captureTests={"text","checklist","recovery","keep","discard","empty","oversize","nul"};
     for(const auto &kind:captureTests)if(args.contains("--self-test-capture-"+kind)) {
@@ -123,12 +156,18 @@ int main(int argc,char **argv){
     const bool capture=args.contains("--capture")||args.contains("--capture-checklist")||!captureTest.isEmpty();
     const bool checklist=args.contains("--capture-checklist")||captureTest=="checklist";
     if((test&&capture)||(args.contains("--capture")&&args.contains("--capture-checklist")))return 2;
-    if(!captureTest.isEmpty()&&app.platformName()!="offscreen")return 2;
+    if((!captureTest.isEmpty()||activationTest)&&app.platformName()!="offscreen")return 2;
+    if(activationTest&&(test||!captureTest.isEmpty()))return 2;
     std::unique_ptr<QTemporaryDir> fixture;
-    if(test||!captureTest.isEmpty()){
+    if(test||!captureTest.isEmpty()||activationTest){
         fixture=std::make_unique<QTemporaryDir>();
         if(!fixture->isValid())return 2;
         qputenv("XDG_DATA_HOME",fixture->path().toUtf8());
+        if(activationTest){
+            const auto runtime=fixture->path()+"/r";
+            if(::mkdir(QFile::encodeName(runtime).constData(),0700)!=0)return 2;
+            qputenv("XDG_RUNTIME_DIR",runtime.toUtf8());
+        }
     }
     if(captureTest=="recovery"||captureTest=="discard"){
         QJsonObject content{{"title","Recovered capture"},{"body","Unpublished capture text"},{"kind","text"},{"items",QJsonArray{}},{"color","iris"},{"labels",QJsonArray{"Ideas/Capture"}}};
@@ -139,23 +178,54 @@ int main(int argc,char **argv){
     if(captureTest=="empty")QGuiApplication::clipboard()->clear();
     if(captureTest=="oversize")QGuiApplication::clipboard()->setText(QString(524288,QChar(0x00e9)));
     if(captureTest=="nul")QGuiApplication::clipboard()->setText(QStringLiteral("Invalid")+QChar(0)+QStringLiteral("text"));
+    Activation activation;
+    if(!test&&captureTest.isEmpty()){
+        int secondaryExit=4;
+        const auto role=activation.start(capture?(checklist?"C":"T"):"W",secondaryExit);
+        if(role==Activation::Role::Secondary)return secondaryExit;
+        if(role!=Activation::Role::Primary){
+            qWarning("Noteflow: secure local activation unavailable. Check XDG_RUNTIME_DIR and retry.");
+            return 4;
+        }
+    }
     LocalBridge bridge;
+    ActivationHarness activationHarness(activationTest);
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("localBridge",&bridge);
     engine.rootContext()->setContextProperty("selfTest",test);
     engine.rootContext()->setContextProperty("captureMode",capture);
     engine.rootContext()->setContextProperty("captureKind",checklist?QStringLiteral("checklist"):QStringLiteral("text"));
     engine.rootContext()->setContextProperty("captureTest",captureTest);
+    engine.rootContext()->setContextProperty("activationTest",activationTest);
+    engine.rootContext()->setContextProperty("activationHarness",&activationHarness);
     engine.load(QUrl("qrc:/Main.qml"));
     if(engine.rootObjects().isEmpty())return 2;
-    if(test||!captureTest.isEmpty())QTimer::singleShot(25000,&app,[&app]{app.exit(3);});
+    const QPointer<QObject> root(engine.rootObjects().constFirst());
+    activation.handler=[root,&app](const QByteArray &intent){
+        if(!root)return QByteArray("BUSY\n");
+        if(auto *window=qobject_cast<QWindow*>(root.data())){
+            if(window->visibility()==QWindow::Minimized)window->showNormal();
+            else window->show();
+            if(app.platformName()!="offscreen"){window->raise();window->requestActivate();}
+        }
+        QVariant result;
+        if(!QMetaObject::invokeMethod(root.data(),"activateFromPeer",Q_RETURN_ARG(QVariant,result),Q_ARG(QVariant,QString::fromLatin1(intent))))return QByteArray("ERR\n");
+        const auto reply=result.toString().toLatin1();
+        return reply=="OK"||reply=="EXISTING"||reply=="BUSY"?reply+"\n":QByteArray("ERR\n");
+    };
+    if(test||!captureTest.isEmpty()||activationTest)QTimer::singleShot(25000,&app,[&app]{app.exit(3);});
     const int result=app.exec();
-    if(result!=0||captureTest.isEmpty())return result;
+    if(result!=0||(!activationTest&&captureTest.isEmpty()))return result;
     const auto draft=fixtureRequest({{"action","draft_load"}});
     const auto notes=fixtureRequest({{"action","list"},{"view","active"}});
     if(!draft.isObject()||!notes.isArray())return 51;
     const auto records=notes.array();
     const auto saved=draft.object().value("draft");
+    if(activationTest){
+        if(records.size()!=1||!saved.isNull()||records.at(0).toObject().value("body").toString()!="Activation retained this draft")return 70;
+        qInfo("Noteflow activation self-test passed: %s",capture?"capture promotion":"workspace routing");
+        return 0;
+    }
     if(captureTest=="keep"){
         if(!records.isEmpty()||!saved.isObject()||saved.toObject().value("content").toObject().value("body").toString()!="Keep this unpublished")return 52;
     }else if(captureTest=="discard"){

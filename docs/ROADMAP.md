@@ -17,3 +17,5 @@ Noteflow smart collections increment: candidate persistent saved filter definiti
 Noteflow label navigation/management increment: hierarchical browsing and guarded subtree operations implemented as candidate. Next native quick capture, sticky notes and reminders, premium native UI and release qualification. Label history/undo, merge conflicts and larger global operations remain unqualified.
 
 Noteflow FlowCapture increment: compact recovery-first text/checklist capture and explicit clipboard text entry implemented as local candidate. Next native global shortcut/portal integration, FlowStick, local reminders, premium interface refinement and release qualification; desktop entry remains source-only.
+
+Noteflow native activation increment: private per-data-directory singleton routing and safe capture activation implemented as candidate. Next qualify native global shortcut/portal behavior, FlowStick, reminders, premium interface refinement and remaining release gates. Source launch commands can be explicitly bound by the desktop environment; no settings changed.
