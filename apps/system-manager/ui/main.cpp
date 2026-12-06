@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QFileInfo>
 #include <QVariantMap>
+#include <QRegularExpression>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -113,6 +114,13 @@ public:
                (current=="Overview" ? object.value("scope").toString()!="linux_procfs" :
                 kind!=expectedKind)) { finishError(); return; }
             if(current=="Packages" && !validPackageSummary(object)) { finishError(); return; }
+            if(expectedKind=="process_control" &&
+               (object.size()!=7 || !object.value("signal_sent").isBool() ||
+                !object.value("signal_sent").toBool() || !object.value("state_observed").isBool() ||
+                !object.value("pid").isDouble() || !object.value("start_ticks").isDouble() ||
+                object.value("pid").toInteger()!=controlPid ||
+                object.value("start_ticks").toInteger()!=controlStart ||
+                object.value("action").toString()!=controlAction)) {finishError();return;}
             values=object.toVariantMap();
             message.clear(); active=false; emit busyChanged(); emit changed();
           });
@@ -150,6 +158,23 @@ public:
         values.clear();
         expectedKind="process_inspect";
         launch("Inspector",{"process","inspect",QString::number(value),"--json"});
+    }
+    Q_INVOKABLE void controlProcess(const QString &action,const QString &pid,const QString &start,const QString &token) {
+        if(active || current!="Inspector" || expectedKind!="process_inspect" ||
+           !values.value("operations_supported").toBool() ||
+           values.value("control_action").toString()!=action ||
+           values.value("control_token").toString()!=token ||
+           (action!="pause" && action!="resume") ||
+           !QRegularExpression("^[0-9]{1,10}$").match(pid).hasMatch() ||
+           !QRegularExpression("^[0-9]{1,16}$").match(start).hasMatch() ||
+           !QRegularExpression("^[a-f0-9]{64}$").match(token).hasMatch()) return;
+        bool pOk=false,sOk=false;
+        const auto p=pid.toLongLong(&pOk), t=start.toLongLong(&sOk);
+        if(!pOk || !sOk || p<=1 || p>2147483647 || t<=0 || t>9007199254740991LL ||
+           values.value("pid").toLongLong()!=p || values.value("start_ticks").toLongLong()!=t) return;
+        controlPid=p; controlStart=t; controlAction=action;
+        expectedKind="process_control"; values.clear();
+        launch("Inspector",{"process","control",action,pid,start,token,"--confirm","--json"});
     }
     Q_INVOKABLE void scanFolder(const QUrl &url,bool mapped) {
         if(active || !url.isLocalFile() || !url.host().isEmpty()) return;
@@ -205,9 +230,10 @@ private:
     QTimer timeout;
     QByteArray buffer;
     bool active=false, failed=false, canceled=false;
-    QString current, expectedKind, message, binaryDir;
+    QString current, expectedKind, message, binaryDir, controlAction;
+    qint64 controlPid=0,controlStart=0;
     QVariantMap values;
-    void finishError(){ values.clear(); message=canceled ? "Scan canceled." : "Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
+    void finishError(){ values.clear(); message=canceled ? "Scan canceled." : expectedKind=="process_control" ? "Action refused or outcome unavailable. Re-inspect the target before retrying." : "Observation unavailable. Check the local CLI and permissions."; active=false; emit busyChanged(); emit changed(); }
 };
 int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);
@@ -405,6 +431,19 @@ int main(int argc,char **argv) {
                (bridge.data().value("pid").toLongLong()!=QCoreApplication::applicationPid() ||
                 bridge.data().value("operations_supported").toBool() || bridge.data().value("threads").toLongLong()<1)) {
                 qWarning("Desktop qualification failed: own-process inspection"); app.exit(1); return;
+            }
+            if(pages.at(step)=="Inspector"){
+                auto *preview=root->findChild<QObject *>("processControlPreview");
+                if(!preview || preview->property("visible").toBool() ||
+                   !bridge.data().value("control_action").isNull() ||
+                   !bridge.data().value("control_token").isNull()){
+                    qWarning("Desktop qualification failed: protected process controls"); app.exit(1);return;
+                }
+                bridge.controlProcess("pause",QString::number(QCoreApplication::applicationPid()),
+                                      bridge.data().value("start_ticks").toString(),QString(64,'0'));
+                if(bridge.busy() || bridge.data().value("kind")!="process_inspect"){
+                    qWarning("Desktop qualification failed: protected control dispatch"); app.exit(1);return;
+                }
             }
             if(pages.at(step)=="Diagnostics" &&
                (bridge.data().value("rows").toList().size()!=5 || bridge.data().value("history_available").toBool())) {
