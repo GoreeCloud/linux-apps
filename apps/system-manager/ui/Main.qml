@@ -71,6 +71,7 @@ ApplicationWindow {
     property bool failedOnly: false
     property bool groupTreeByName: false
     property string inspectPid: ""
+    property var pendingControl: null
     property string processQuery: ""
     property int processSort: 0
     property var cpuHistory: []
@@ -169,6 +170,7 @@ ApplicationWindow {
     readonly property bool manualPage: destination === "Analysis" || destination === "Cleaner" || destination === "Inspector" || destination === "Desktop Startup" || destination === "Duplicates" || destination === "Packages"
     function navigate(name) {
         if (protectedObservation) return
+        pendingControl = null
         destination = name
         queuedPage = ""
         if (!manualPage) {
@@ -1108,26 +1110,32 @@ ApplicationWindow {
                 width: parent.width
                 spacing: 12
                 Label { text: "Process details"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
-                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Inspect the current same-user process at a PID. A previously listed PID can be reused; verify the returned identity. No command arguments, paths or management operations."; color: window.soft }
+                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Inspect a current same-user process. Eligible application processes can be paused or resumed after explicit confirmation. No command arguments or paths are displayed."; color: window.soft }
                 RowLayout {
                     Layout.fillWidth: true
                     SearchField {
                         Layout.fillWidth: true
                         placeholderText: "Process ID"
                         text: window.inspectPid
-                        onTextEdited: window.inspectPid=text
+                        onTextEdited: { window.inspectPid=text; window.pendingControl=null }
                         maximumLength: 10
                         validator: RegularExpressionValidator { regularExpression: /[0-9]{1,10}/ }
                         Accessible.name: "Process ID to inspect"
-                        onAccepted: if (acceptableInput && Number(text)>0 && Number(text)<=4294967295 && !telemetry.busy) telemetry.inspectProcess(text)
+                        onAccepted: if (acceptableInput && Number(text)>0 && Number(text)<=4294967295 && !telemetry.busy) { window.pendingControl=null; telemetry.inspectProcess(text) }
                     }
                     ActionButton {
                         text: "Inspect"
                         enabled: !telemetry.busy && /^[0-9]{1,10}$/.test(window.inspectPid) && Number(window.inspectPid)>0 && Number(window.inspectPid)<=4294967295
-                        onClicked: telemetry.inspectProcess(window.inspectPid)
+                        onClicked: { window.pendingControl=null; telemetry.inspectProcess(window.inspectPid) }
                     }
                 }
-                Label { visible: window.sample.kind!=="process_inspect" && !telemetry.busy; text: "Enter a PID to begin."; color: window.soft }
+                Label { visible: window.sample.kind!=="process_inspect" && window.sample.kind!=="process_control" && !telemetry.busy; text: "Enter a PID to begin."; color: window.soft }
+                Label {
+                    visible: window.sample.kind==="process_control"
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText
+                    text: window.sample.kind==="process_control" ? (window.sample.state_observed ? "Requested state observed" : "Signal accepted; resulting state not confirmed")+" · PID "+window.sample.pid+". Re-inspect before another action." : ""
+                    color: window.ink
+                }
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: window.sample.kind==="process_inspect"
@@ -1141,7 +1149,42 @@ ApplicationWindow {
                             Label { text: modelData.key.endsWith("_bytes") ? window.bytes(window.sample[modelData.key]) : window.sample[modelData.key] === undefined || window.sample[modelData.key] === null ? "Unavailable" : String(window.sample[modelData.key]); color: window.ink; textFormat: Text.PlainText }
                         }
                     }
-                    Label { text: "Read-only snapshot · shared memory is not additive."; color: window.soft }
+                    Label { text: "Snapshot · shared memory is not additive."; color: window.soft }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.line }
+                    Label { text: "Process controls"; font.pixelSize: 18; font.weight: Font.DemiBold; color: window.ink }
+                    Label {
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        text: window.sample.operations_supported===true ?
+                            "Same-user application scope only. Pausing can interrupt dependent work or freeze a window; resume may not restore lost connections. Select a target you recognize." :
+                            "Unavailable for this target. Protected processes, services, unknown scopes and unsupported identities are refused."
+                        color: window.soft
+                    }
+                    ActionButton {
+                        objectName: "processControlPreview"
+                        visible: window.sample.operations_supported===true && !window.pendingControl
+                        enabled: !telemetry.busy && String(window.sample.pid)===window.inspectPid &&
+                            ["pause","resume"].includes(window.sample.control_action)
+                        text: window.sample.control_action==="resume" ? "Review resume" : "Review pause"
+                        onClicked: window.pendingControl={pid:String(window.sample.pid),start:String(window.sample.start_ticks),name:window.sample.name,action:window.sample.control_action,token:window.sample.control_token}
+                    }
+                    ColumnLayout {
+                        visible: !!window.pendingControl
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; textFormat: Text.PlainText; color: window.warning
+                            text: window.pendingControl ? "Confirm "+window.pendingControl.action+" for "+window.pendingControl.name+" (PID "+window.pendingControl.pid+"). This affects one process, not its descendants. Only proceed if you recognize the workload." : "" }
+                        RowLayout {
+                            ActionButton { text: "Cancel"; onClicked: window.pendingControl=null }
+                            ActionButton {
+                                text: window.pendingControl ? "Confirm "+window.pendingControl.action : "Confirm"
+                                enabled: !!window.pendingControl && !telemetry.busy
+                                onClicked: {
+                                    const p=window.pendingControl
+                                    window.pendingControl=null
+                                    if(p) telemetry.controlProcess(p.action,p.pid,p.start,p.token)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
