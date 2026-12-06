@@ -1,5 +1,9 @@
 # Noteflow changelog
 
+## 0.1.0-dev.9 — development candidate
+
+Private per-data-directory native activation with Linux process locking and user-only Unix-domain IPC; repeated workspace/text/checklist launches route to the existing editor, preserve dirty content, reject busy/modal requests and promote compact capture. Two actual multi-process synthetic desktop tests and protocol/security regressions. Qt Network module for local sockets only; schema 6 unchanged, no new Rust or third-party dependencies. No automatic shortcut registration or release claim.
+
 ## 0.1.0-dev.8 — development candidate
 
 FlowCapture compact native text/checklist startup, recovery-first composition, acknowledged save-and-close/keep/discard, explicit bounded clipboard append, editor discard confirmation, Ctrl+Enter/Return save, CLI capture, validated source desktop actions and refreshed adjacent CLI build target. Eight isolated capture scenarios added to CI. Schema 6 unchanged; no new runtime dependencies or production release claim.
