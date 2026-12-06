@@ -1799,3 +1799,48 @@ fn tree_reaches_beyond_legacy_catalog_limit() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn cli_capture_commits_explicit_text_and_preserves_recovery_draft() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let s = f.store();
+    let draft = text_draft("Existing recovery", "Unfinished", None);
+    let checkpoint = s.checkpoint(0, &draft).unwrap();
+    let run = |args: &[&str], input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Invalid or oversized input can cause the child to close stdin early.
+        let _ = child.stdin.take().unwrap().write_all(input);
+        child.wait_with_output().unwrap()
+    };
+    let r = run(&["capture"], "Captured <literal>\nsecond line".as_bytes());
+    assert!(r.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(n["title"], "");
+    assert_eq!(n["body"], "Captured <literal>\nsecond line");
+    let r = run(&["capture", "Local idea"], "A thought".as_bytes());
+    assert!(r.status.success());
+    let n: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(n["title"], "Local idea");
+    assert_eq!(n["kind"], "text");
+    assert!(!run(&["capture"], b"   ").status.success());
+    assert!(!run(&["capture"], b"Invalid\0text").status.success());
+    assert!(!run(&["capture"], &[0xff, 0xfe]).status.success());
+    assert!(
+        !run(&["capture"], &vec![b'x'; noteflow::MAX_BODY + 1])
+            .status
+            .success()
+    );
+    assert_eq!(s.list("active").unwrap().len(), 2);
+    assert_eq!(s.draft().unwrap(), checkpoint);
+    assert_eq!(s.search("thought").unwrap()[0].title, "Local idea");
+}

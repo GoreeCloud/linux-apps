@@ -51,7 +51,7 @@ jobs:
       - name: Runner-only Qt dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libopengl-dev libegl-dev libxkbcommon-dev strace
+          sudo apt-get install -y --no-install-recommends libgl-dev libopengl-dev libegl-dev libxkbcommon-dev strace desktop-file-utils
       - name: Obtain exact Qt SDK (existing monorepo pattern)
         run: |
           python3 -m venv "$RUNNER_TEMP/aqt-venv"
@@ -70,5 +70,22 @@ jobs:
           timeout 35s strace -f -e trace=network -o "$RUNNER_TEMP/noteflow-net.trace" "$RUNNER_TEMP/noteflow-ui/noteflow-desktop" --self-test >"$RUNNER_TEMP/noteflow-ui.log" 2>&1 || { cat "$RUNNER_TEMP/noteflow-ui.log"; exit 1; }
           cat "$RUNNER_TEMP/noteflow-ui.log"
           grep -F 'Noteflow desktop self-test passed' "$RUNNER_TEMP/noteflow-ui.log"
-          ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/noteflow-ui.log"
-          ! grep -E 'AF_INET6?[,}]' "$RUNNER_TEMP/noteflow-net.trace"
+          if grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/noteflow-ui.log"; then exit 1; fi
+          if grep -E 'AF_INET6?[,}]' "$RUNNER_TEMP/noteflow-net.trace"; then exit 1; fi
+
+      - name: FlowCapture launcher and isolated native smoke
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          desktop-file-validate apps/noteflow/packaging/com.goreecloud.noteflow.desktop
+          cmp apps/noteflow/target/debug/noteflow "$RUNNER_TEMP/noteflow-ui/noteflow"
+          for mode in text checklist recovery keep discard empty oversize nul; do
+            extra=(--capture)
+            if [ "$mode" = recovery ] || [ "$mode" = checklist ]; then extra=(--capture-checklist); fi
+            timeout 35s strace -f -e trace=network -o "$RUNNER_TEMP/noteflow-capture-$mode.trace" "$RUNNER_TEMP/noteflow-ui/noteflow-desktop" "${extra[@]}" "--self-test-capture-$mode" >"$RUNNER_TEMP/noteflow-capture-$mode.log" 2>&1 || { cat "$RUNNER_TEMP/noteflow-capture-$mode.log"; exit 1; }
+            cat "$RUNNER_TEMP/noteflow-capture-$mode.log"
+            grep -F "Noteflow FlowCapture self-test passed: $mode" "$RUNNER_TEMP/noteflow-capture-$mode.log"
+            if grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/noteflow-capture-$mode.log"; then exit 1; fi
+            if grep -E 'AF_INET6?[,}]' "$RUNNER_TEMP/noteflow-capture-$mode.trace"; then exit 1; fi
+          done

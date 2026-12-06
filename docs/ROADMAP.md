@@ -15,3 +15,5 @@ Noteflow FlowGrid scalability increment: bounded keyset paging and viewport dele
 Noteflow smart collections increment: candidate persistent saved filter definitions and live collection views. Next nested label navigation and global label management, native quick capture/sticky notes, premium interface refinement and remaining release gates. Richer collection rules and folder organization remain planned.
 
 Noteflow label navigation/management increment: hierarchical browsing and guarded subtree operations implemented as candidate. Next native quick capture, sticky notes and reminders, premium native UI and release qualification. Label history/undo, merge conflicts and larger global operations remain unqualified.
+
+Noteflow FlowCapture increment: compact recovery-first text/checklist capture and explicit clipboard text entry implemented as local candidate. Next native global shortcut/portal integration, FlowStick, local reminders, premium interface refinement and release qualification; desktop entry remains source-only.

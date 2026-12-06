@@ -13,3 +13,11 @@ qt_add_resources(noteflow-desktop "noteflow_ui" PREFIX "/" FILES Main.qml Masonr
 target_link_libraries(noteflow-desktop PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 add_custom_command(TARGET noteflow-desktop POST_BUILD
  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${NOTEFLOW_CLI}" "$<TARGET_FILE_DIR:noteflow-desktop>/noteflow")
+
+# Keep the adjacent CLI current even when only Rust sources changed and
+# the native executable did not relink. The existing POST_BUILD also covers
+# explicit desktop-only target builds after relinking.
+add_custom_target(noteflow-core-copy ALL
+ COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${NOTEFLOW_CLI}" "$<TARGET_FILE_DIR:noteflow-desktop>/noteflow"
+ DEPENDS noteflow-desktop "${NOTEFLOW_CLI}"
+ VERBATIM)

@@ -6,7 +6,7 @@ use noteflow::{
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  label tree (JSON parent/after/limit from stdin)\n  label preview (JSON source/destination from stdin)\n  label apply GENERATION (same JSON from stdin; null destination removes associations)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  collection list\n  collection show ID\n  collection create NAME (filter JSON from stdin)\n  collection update ID REVISION NAME (filter JSON from stdin)\n  collection remove ID REVISION (definition only)\n  collection page ID (JSON after/limit from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
+const HELP: &str = "noteflow [--data-dir ABSOLUTE_PATH] COMMAND\n  capture [TITLE] (plain text from stdin; explicit commit)\n  note create TITLE  (body from stdin)\n  note edit ID REVISION TITLE (body from stdin)\n  note show ID\n  note list [active|archive|trash]\n  note pin|unpin|archive|unarchive|trash|restore ID REVISION\n  note color ID REVISION neutral|iris|lagoon|ember|moss\n  checklist create TITLE (JSON items from stdin)\n  checklist edit ID REVISION TITLE (JSON items from stdin)\n  search PHRASE\n  label list\n  label set ID REVISION (JSON array of label paths from stdin)\n  label tree (JSON parent/after/limit from stdin)\n  label preview (JSON source/destination from stdin)\n  label apply GENERATION (same JSON from stdin; null destination removes associations)\n  filter (JSON view/query/label/kind/color from stdin)\n  page (JSON filter/after/limit from stdin; bounded previews)\n  collection list\n  collection show ID\n  collection create NAME (filter JSON from stdin)\n  collection update ID REVISION NAME (filter JSON from stdin)\n  collection remove ID REVISION (definition only)\n  collection page ID (JSON after/limit from stdin)\n  draft show (inspect local editor recovery)\n  database check\n  --version\nAll data local; output JSON; no permanent deletion. List/search bounded to 200 results.";
 fn output<T: Serialize>(value: &T) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
@@ -263,7 +263,9 @@ fn run() -> Result<()> {
             println!("noteflow {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        ["note", "create", _]
+        ["capture"]
+        | ["capture", _]
+        | ["note", "create", _]
         | ["note", "edit", _, _, _]
         | ["note", "show", _]
         | ["note", "color", _, _, _]
@@ -299,6 +301,8 @@ fn run() -> Result<()> {
         None => default_directory()?,
     })?;
     match a.as_slice() {
+        ["capture"] => output(&s.create("", &body()?)?),
+        ["capture", title] => output(&s.create(title, &body()?)?),
         ["note", "create", title] => output(&s.create(title, &body()?)?),
         ["note", "edit", id, rev, title] => {
             output(&s.update(number(id)?, number(rev)?, title, &body()?)?)
