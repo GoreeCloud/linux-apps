@@ -11,3 +11,5 @@ Noteflow recovery increment: schema 3 and draft checkpoint/recovery are candidat
 Noteflow labels increment: candidate schema 4 and combined local filters. Next qualify the candidate, add paging and viewport virtualization, then saved searches, global label management, native capture and remaining release gates.
 
 Noteflow FlowGrid scalability increment: bounded keyset paging and viewport delegate lifecycle implemented as candidate; next saved searches, global label management, native capture, visual refinement, and qualified real-device performance/accessibility. Continuous infinite scrolling and stable cross-page/reflow anchoring remain optional future engineering.
+
+Noteflow smart collections increment: candidate persistent saved filter definitions and live collection views. Next nested label navigation and global label management, native quick capture/sticky notes, premium interface refinement and remaining release gates. Richer collection rules and folder organization remain planned.

@@ -1,5 +1,9 @@
 # Noteflow changelog
 
+## 0.1.0-dev.6 — development candidate
+
+Schema 5 adds persistent smart collections/saved filters, local management dialog, live membership queries, revision-checked updates/removal of definitions only, nonreused identifiers, bounded validation and CLI parity. Six additional regressions and native collection workflow smoke. No new dependencies or production release claim.
+
 ## 0.1.0-dev.5 — development candidate
 
 Keyset pagination, Previous/Next navigation and viewport-limited FlowGrid note delegates with measured stable page geometry, focused-tile retention, and a sequential list fallback. CLI page command, four functional paging regressions and opt-in 100,000-note synthetic benchmark. Schema 4 and dependency versions unchanged. No production release claim.

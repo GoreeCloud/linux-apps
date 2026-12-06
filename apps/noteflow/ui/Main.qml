@@ -19,6 +19,43 @@ ApplicationWindow {
     property string appliedQuery:""
     property string pendingQuery:""
     property var labelCatalog:[]
+    property var collectionCatalog:[]
+    property var selectedCollection:null
+    property string activeCollectionName:""
+    property var pendingCollection:null
+    function selectCollection(index){
+        selectedCollection=index>=0&&index<collectionCatalog.length?collectionCatalog[index]:null
+        collectionName.text=selectedCollection?selectedCollection.name:""
+    }
+    function applyCollection(record){
+        if(!record||localBridge.busy)return
+        const f=record.filter
+        view=f.view;search.text=f.query||"";labelFilter.text=f.label||""
+        kindFilter.currentIndex=f.kind==="text"?1:f.kind==="checklist"?2:0
+        colorFilter.currentIndex=f.color?notePalette.names.indexOf(f.color)+1:0
+        activeCollectionName=record.name
+        collectionDialog.close()
+        requestPage(f,[null],false)
+    }
+    function createCollection(){
+        if(localBridge.busy||!collectionName.text.trim())return
+        send({action:"collection_create",name:collectionName.text,filter:filterRequest()})
+    }
+    function updateCollection(){
+        if(localBridge.busy||!selectedCollection||!collectionName.text.trim())return
+        send({action:"collection_update",id:selectedCollection.id,revision:selectedCollection.revision,
+            name:collectionName.text,filter:filterRequest()})
+    }
+    function removeCollection(){
+        if(localBridge.busy||!pendingCollection)return
+        send({action:"collection_remove",id:pendingCollection.id,revision:pendingCollection.revision})
+    }
+    function openCollections(){
+        if(localBridge.busy)return
+        selectedCollection=null;collectionName.text="";collectionPicker.currentIndex=-1
+        collectionDialog.open()
+        send({action:"collections"})
+    }
     property bool appliedFilters:false
     property bool pendingFilters:false
     property int pageSize:48
@@ -52,7 +89,7 @@ ApplicationWindow {
         if(pageHistory.length>1&&appliedFilter)requestPage(appliedFilter,pageHistory.slice(0,-1))
     }
     function acceptPage(result){
-        notes=result.notes;labelCatalog=result.labels;nextCursor=result.next
+        notes=result.notes;labelCatalog=result.labels;collectionCatalog=result.collections||[];nextCursor=result.next
         pageHistory=requestedHistory.slice();pageNumber=pageHistory.length;appliedFilter=requestedFilter
         appliedQuery=pendingQuery;appliedFilters=pendingFilters
         if(requestedScroll>0) {
@@ -168,6 +205,7 @@ ApplicationWindow {
     property int testStep:0
     property var testNote:null
     property var testChecklist:null
+    property var testCollection:null
     property var testPageFirst:[]
     property real testFirstHeight:0
     property var testTopIds:[]
@@ -178,6 +216,7 @@ ApplicationWindow {
     }
     function refresh(){
         if(!draftReady)return
+        activeCollectionName=""
         requestPage(filterRequest(),[null])
     }
     function openNote(n){if(!draftReady||draftPresent)return;send({action:"show",id:n.id})}
@@ -220,6 +259,8 @@ ApplicationWindow {
             if(!ok){
                 status=message
                 if(action.indexOf("draft_")===0){recoveryBlocked=true;pendingIntent=""}
+                if(action.indexOf("collection")===0&&collectionDialog.visible)
+                    collectionError.text="Local collection operation failed. Refresh the list; names must be unique and revisions current."
                 if(selfTest)Qt.exit(4)
                 return
             }
@@ -262,6 +303,50 @@ ApplicationWindow {
                 action=wasNew?"create":"edit"
             }
             if(selfTest){
+                if(testStep===60){
+                    if(action!=="collections"||result.length!==0){Qt.exit(33);return}
+                    collectionCatalog=result;collectionName.text="Project shopping";testStep=61;createCollection();return
+                }
+                if(testStep===61){
+                    if(action!=="collection_create"||result.name!=="Project shopping"||result.filter.label!=="Work"){Qt.exit(34);return}
+                    testCollection=result;testStep=62;send({action:"collections"});return
+                }
+                if(testStep===62){
+                    if(result.length!==1||result[0].id!==testCollection.id){Qt.exit(35);return}
+                    collectionCatalog=result;selectCollection(0)
+                    resetFilters();testStep=63;applyCollection(selectedCollection);return
+                }
+                if(testStep===63){
+                    acceptPage(result)
+                    if(notes.length!==1||notes[0].id!==testChecklist.id||activeCollectionName!=="Project shopping"){Qt.exit(36);return}
+                    testStep=64;send({action:"state",id:notes[0].id,revision:notes[0].revision,operation:"archive"});return
+                }
+                if(testStep===64){testStep=65;requestPage(appliedFilter,[null]);return}
+                if(testStep===65){
+                    acceptPage(result)
+                    if(notes.length!==0){Qt.exit(37);return}
+                    view="archive";collectionName.text="Archived project shopping";selectedCollection=testCollection
+                    testStep=66;updateCollection();return
+                }
+                if(testStep===66){
+                    if(result.revision!==2||result.filter.view!=="archive"){Qt.exit(38);return}
+                    testCollection=result;testStep=67;applyCollection(result);return
+                }
+                if(testStep===67){
+                    acceptPage(result)
+                    if(notes.length!==1||notes[0].id!==testChecklist.id){Qt.exit(39);return}
+                    pendingCollection=testCollection;testStep=68;removeCollection();return
+                }
+                if(testStep===68){testStep=69;send({action:"collections"});return}
+                if(testStep===69){
+                    if(result.length!==0){Qt.exit(40);return}
+                    testStep=70;send({action:"show",id:testChecklist.id});return
+                }
+                if(testStep===70){
+                    if(result.id!==testChecklist.id||!result.archived){Qt.exit(41);return}
+                    console.log("Noteflow desktop self-test passed: pagination, viewport geometry, saved collection create/reload/apply/live membership/update/remove.")
+                    Qt.exit(0);return
+                }
                 if(testStep===1){testNote=result;testStep=2;send({action:"create",title:"Synthetic B",body:"A long note with several lines.\nSecond line.\nThird line.\nFourth line."});return}
                 if(testStep===2){testStep=20;send({action:"create",title:"Synthetic C",body:"Short note"});return}
                 if(testStep===20){testStep=21;send({action:"create",title:"Synthetic D",body:"Another long note.\nThis text deliberately has several lines.\nTesting masonry spacing.\nFourth line.\nFifth line."});return}
@@ -358,7 +443,19 @@ ApplicationWindow {
                     notes=fixture;win.width=1080;resetViewport();virtualTop.start();return
                 }
             }
-            if(action==="page"){
+            if(action==="collections"){
+                collectionCatalog=result;selectedCollection=null;collectionPicker.currentIndex=-1
+                collectionName.text="";collectionError.text=""
+                status="Local collections loaded"
+            }else if(action==="collection_create"||action==="collection_update"){
+                collectionError.text="";collectionDialog.close()
+                applyCollection(result)
+            }else if(action==="collection_remove"){
+                if(pendingCollection&&activeCollectionName===pendingCollection.name)activeCollectionName=""
+                pendingCollection=null;selectedCollection=null;collectionDialog.close()
+                if(appliedFilter)requestPage(appliedFilter,pageHistory,true)
+                else refresh()
+            }else if(action==="page"){
                 acceptPage(result)
             }else if(action==="list"||action==="search"){
                 notes=result;appliedQuery=pendingQuery;status=notes.length===200?"Showing first 200 notes · local only":"Stored locally · "+notes.length+" notes"
@@ -437,8 +534,9 @@ ApplicationWindow {
         id:virtualList;interval:350
         onTriggered:{
             if(!recent.geometryValid()||recent.loadedCount()!==48||recent.columns!==1){Qt.exit(30);return}
-            console.log("Noteflow desktop self-test passed: five persisted notes, draft recovery, filtering, bidirectional paging and 48-tile viewport geometry.")
-            Qt.exit(0)
+            listMode=false;win.width=1080;pageSize=48;resetFilters()
+            search.text="beans";labelFilter.text="Work";kindFilter.currentIndex=2;colorFilter.currentIndex=5
+            testStep=60;openCollections()
         }
     }
     Shortcut{sequence:"Ctrl+N";enabled:draftReady&&!localBridge.busy&&!editor.visible;onActivated:win.newNote("text")}
@@ -468,6 +566,7 @@ ApplicationWindow {
             Button{text:"Search";enabled:draftReady&&!localBridge.busy;onClicked:win.refresh()}
             Button{text:"Clear";enabled:draftReady&&!localBridge.busy;onClicked:{resetFilters();win.refresh()}}
             Button{text:listMode?"Masonry":"List";enabled:!localBridge.busy;onClicked:listMode=!listMode}
+            Button{text:"Collections";enabled:draftReady&&!localBridge.busy;onClicked:openCollections();Accessible.name:"Manage local smart collections"}
         }
         RowLayout {
             Layout.fillWidth:true;spacing:8
@@ -521,7 +620,8 @@ ApplicationWindow {
                     interactive:draftReady&&!localBridge.busy;onOpened:function(n){win.openNote(n)}
                 }
                 Label{
-                    text:view==="active"?(appliedFilters?"FILTERED NOTES":"NOTES"):(view==="archive"?"ARCHIVE":"TRASH")
+                    text:activeCollectionName.length?activeCollectionName:(view==="active"?(appliedFilters?"FILTERED NOTES":"NOTES"):(view==="archive"?"ARCHIVE":"TRASH"))
+                    textFormat:Text.PlainText;width:parent.width;elide:Text.ElideRight
                     font.pixelSize:12;font.weight:Font.DemiBold;color:soft;visible:recent.notes.length>0
                 }
                 Masonry{
@@ -700,6 +800,85 @@ ApplicationWindow {
             draftReady=false
             if(!send({action:"draft_load"}))status="Could not load local recovery. Use Retry local load."
         }
+    }
+
+    Dialog {
+        id:collectionDialog
+        parent:Overlay.overlay
+        anchors.centerIn:parent
+        modal:true
+        width:Math.min(win.width-40,520)
+        title:"Smart collections"
+        closePolicy:Popup.NoAutoClose
+        ColumnLayout {
+            width:parent.width
+            spacing:10
+            Label {
+                Layout.fillWidth:true;wrapMode:Text.Wrap
+                text:"Save the current filter settings as a reusable local view. Matching notes are evaluated when opened."
+                textFormat:Text.PlainText;color:soft
+            }
+            ComboBox {
+                id:collectionPicker
+                Layout.fillWidth:true
+                model:collectionCatalog.map(c=>c.name)
+                currentIndex:-1
+                displayText:currentIndex>=0?currentText:"Choose a saved collection"
+                enabled:!localBridge.busy&&collectionCatalog.length>0
+                Accessible.name:"Saved collections"
+                onActivated:function(i){selectCollection(i)}
+            }
+            Label {
+                Layout.fillWidth:true;wrapMode:Text.Wrap
+                visible:selectedCollection!==null
+                text:selectedCollection?("Saved filter: "+selectedCollection.filter.view+
+                    (selectedCollection.filter.query?" · "+selectedCollection.filter.query:"")+
+                    (selectedCollection.filter.label?" · "+selectedCollection.filter.label:"")+
+                    (selectedCollection.filter.kind?" · "+selectedCollection.filter.kind:"")+
+                    (selectedCollection.filter.color?" · "+selectedCollection.filter.color:"")):""
+                textFormat:Text.PlainText;color:soft
+            }
+            TextField {
+                id:collectionName;Layout.fillWidth:true;maximumLength:80
+                placeholderText:"Collection name"
+                readOnly:localBridge.busy
+                Accessible.name:"Collection name"
+            }
+            Label {
+                id:collectionError;Layout.fillWidth:true;wrapMode:Text.Wrap
+                visible:text.length>0;color:ink;textFormat:Text.PlainText
+            }
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Open";enabled:selectedCollection!==null&&!localBridge.busy;onClicked:applyCollection(selectedCollection)}
+                Button {text:"Save current";enabled:collectionName.text.trim().length>0&&!localBridge.busy;onClicked:createCollection()}
+                Button {text:"Update";enabled:selectedCollection!==null&&collectionName.text.trim().length>0&&!localBridge.busy;onClicked:collectionUpdateConfirm.open()}
+            }
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Refresh";enabled:!localBridge.busy;onClicked:send({action:"collections"})}
+                Button {text:"Remove…";enabled:selectedCollection!==null&&!localBridge.busy;onClicked:{pendingCollection=selectedCollection;collectionRemoveConfirm.open()}}
+                Item{Layout.fillWidth:true}
+                Button {text:"Close";enabled:!localBridge.busy;onClicked:collectionDialog.close()}
+            }
+        }
+    }
+    Dialog {
+        id:collectionUpdateConfirm;parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;title:"Update collection definition?"
+        width:Math.min(win.width-48,420)
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        Label {width:parent.width;wrapMode:Text.Wrap;text:"Replace the selected collection name and filter with the current workspace settings? Notes will not be changed."}
+        onAccepted:updateCollection()
+    }
+    Dialog {
+        id:collectionRemoveConfirm;parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;title:"Remove collection?"
+        width:Math.min(win.width-48,420)
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        Label {width:parent.width;wrapMode:Text.Wrap;text:"Only the saved collection definition will be removed. All matching notes and their labels remain unchanged."}
+        onAccepted:removeCollection()
+        onRejected:pendingCollection=null
     }
 
 }

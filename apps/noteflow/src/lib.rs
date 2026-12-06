@@ -342,7 +342,7 @@ impl Store {
             tx.execute_batch(include_str!("../migrations/001.sql"))?;
             tx.pragma_update(None, "application_id", APP_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if !(1..=4).contains(&version) || id != APP_ID {
+        } else if !(1..=5).contains(&version) || id != APP_ID {
             return Err(invalid("unsupported or unrecognized database"));
         }
         if version < 2 {
@@ -356,6 +356,10 @@ impl Store {
         if version < 4 {
             tx.execute_batch(include_str!("../migrations/004.sql"))?;
             tx.pragma_update(None, "user_version", 4)?;
+        }
+        if version < 5 {
+            tx.execute_batch(include_str!("../migrations/005.sql"))?;
+            tx.pragma_update(None, "user_version", 5)?;
         }
         tx.commit()?;
         Ok(Self(c))
@@ -578,28 +582,18 @@ impl Store {
         limit: i64,
         after: Option<&PageCursor>,
     ) -> Result<Vec<Note>> {
+        let filter = normalize_filter(filter)?;
         let state = match filter.view.as_str() {
             "active" => "n.archived=0 AND n.trashed=0",
             "archive" => "n.archived=1 AND n.trashed=0",
             "trash" => "n.trashed=1",
-            _ => return Err(invalid("unknown view")),
+            _ => unreachable!("normalized view"),
         };
         let phrase = filter
             .query
             .as_ref()
-            .map(|q| {
-                let q = q.trim();
-                if q.is_empty() || q.len() > 256 || q.contains('\0') {
-                    return Err(invalid("search requires 1–256 bytes without NUL"));
-                }
-                Ok(format!("\"{}\"", q.replace('"', "\"\"")))
-            })
-            .transpose()?;
-        let label = filter
-            .label
-            .as_ref()
-            .map(|v| normalize_label(v))
-            .transpose()?;
+            .map(|q| format!("\"{}\"", q.replace('"', "\"\"")));
+        let label = filter.label.as_ref();
         let source = if phrase.is_some() {
             "note_fts JOIN notes n ON n.id=note_fts.rowid"
         } else {
@@ -647,6 +641,79 @@ impl Store {
                 row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn saved_searches(&self) -> Result<Vec<SavedSearch>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,name,revision,filter_json FROM saved_searches ORDER BY name,id LIMIT 100",
+        )?;
+        let rows = stmt
+            .query_map([], saved_search_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for record in &rows {
+            normalize_filter(&record.filter)?;
+        }
+        Ok(rows)
+    }
+    pub fn saved_search(&self, id: i64) -> Result<SavedSearch> {
+        if id <= 0 {
+            return Err(invalid("invalid collection ID"));
+        }
+        let record = self
+            .0
+            .query_row(
+                "SELECT id,name,revision,filter_json FROM saved_searches WHERE id=?1",
+                [id],
+                saved_search_row,
+            )
+            .optional()?
+            .ok_or_else(|| invalid("collection unavailable"))?;
+        normalize_filter(&record.filter)?;
+        Ok(record)
+    }
+    pub fn save_search(&self, name: &str, filter: &NoteFilter) -> Result<SavedSearch> {
+        let name = normalize_search_name(name)?;
+        let filter = normalize_filter(filter)?;
+        let json = serde_json::to_string(&filter)?;
+        let tx = self.0.unchecked_transaction()?;
+        // The single INSERT statement serializes capacity checking with the write.
+        let id:i64=tx.query_row("INSERT INTO saved_searches(name,filter_json) SELECT ?1,?2 WHERE (SELECT count(*) FROM saved_searches)<100 RETURNING id",params![name,json],|r|r.get(0)).optional()?.ok_or_else(||invalid("collection capacity reached"))?;
+        let record = tx.query_row(
+            "SELECT id,name,revision,filter_json FROM saved_searches WHERE id=?1",
+            [id],
+            saved_search_row,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+    pub fn update_search(
+        &self,
+        id: i64,
+        revision: i64,
+        name: &str,
+        filter: &NoteFilter,
+    ) -> Result<SavedSearch> {
+        let name = normalize_search_name(name)?;
+        let filter = normalize_filter(filter)?;
+        let json = serde_json::to_string(&filter)?;
+        let tx = self.0.unchecked_transaction()?;
+        if tx.execute("UPDATE saved_searches SET name=?1,filter_json=?2,revision=revision+1 WHERE id=?3 AND revision=?4",params![name,json,id,revision])?!=1{return Err(invalid("collection missing or revision conflict"));}
+        let record = tx.query_row(
+            "SELECT id,name,revision,filter_json FROM saved_searches WHERE id=?1",
+            [id],
+            saved_search_row,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+    pub fn remove_search(&self, id: i64, revision: i64) -> Result<()> {
+        if self.0.execute(
+            "DELETE FROM saved_searches WHERE id=?1 AND revision=?2",
+            params![id, revision],
+        )? != 1
+        {
+            return Err(invalid("collection missing or revision conflict"));
+        }
+        Ok(())
     }
     pub fn check(&self) -> Result<()> {
         let result: String = self.0.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -754,7 +821,7 @@ pub struct LabelCount {
     pub path: String,
     pub count: i64,
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NoteFilter {
     pub view: String,
@@ -833,4 +900,52 @@ fn replace_labels(c: &Connection, id: i64, labels: &[String]) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SavedSearch {
+    pub id: i64,
+    pub name: String,
+    pub revision: i64,
+    pub filter: NoteFilter,
+}
+fn saved_search_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedSearch> {
+    let raw: String = r.get(3)?;
+    let filter = serde_json::from_str(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok(SavedSearch {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        revision: r.get(2)?,
+        filter,
+    })
+}
+fn normalize_search_name(name: &str) -> Result<String> {
+    let n = name.trim();
+    if n.is_empty() || n.len() > 80 || n.chars().any(char::is_control) {
+        return Err(invalid(
+            "collection name must be 1–80 bytes without control characters",
+        ));
+    }
+    Ok(n.into())
+}
+fn normalize_filter(filter: &NoteFilter) -> Result<NoteFilter> {
+    if !matches!(filter.view.as_str(), "active" | "archive" | "trash") {
+        return Err(invalid("unknown view"));
+    }
+    let mut f = filter.clone();
+    if let Some(q) = &filter.query {
+        let q = q.trim();
+        if q.is_empty() || q.len() > 256 || q.contains('\0') {
+            return Err(invalid("search requires 1–256 bytes without NUL"));
+        }
+        f.query = Some(q.into());
+    }
+    f.label = filter
+        .label
+        .as_ref()
+        .map(|v| normalize_label(v))
+        .transpose()?;
+    Ok(f)
 }
