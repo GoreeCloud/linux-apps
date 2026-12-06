@@ -1,3 +1,7 @@
 # Roadmap
 
 First component: [System Manager](../apps/system-manager/README.md). 0.1.0 foundation starts with read-only telemetry and CLI; add native Qt Quick 6.12.0 bridge and verified design integration, then tasks/CPU, memory, storage, preview-first cleaning, diagnostics, integrations, packaging and qualification. Stable is evidence-gated, not a date promise.
+
+Noteflow: dedicated apps/noteflow/ component. Initial Qt Quick 6.12.0/Rust storage and masonry foundation candidate; next qualify hosted CI, design-reference and accessibility, paging/virtualization, autosave, checklists, labels, offline reminders, media, encryption, migration, signed packaging and release gates. Strictly offline runtime; no cloud or remote services.
+
+Noteflow organization increment: schema 2, colors and flat checklists now in candidate qualification. Next local drafts/autosave, labels and paging/virtualization; release gates unchanged.
