@@ -7,3 +7,5 @@ First-party source: MIT under monorepo root LICENSE. rusqlite 0.41.0 MIT (https:
 - GC UI neutral light semantic colors and spacing/radius roles from https://github.com/GoreeCloud/gc-ui/blob/main/tokens/gc.tokens.json (blob bb9a80f0bcf3c0718befdf12de72ab2702ecd045; candidate token values, MIT). Native adapter implementation and independent visual approval remain open.
 - Qt Quick 6.12.0 (Qt modules and SDK are not committed or redistributed here; applicable LGPL/GPL/commercial terms and actual package linking/distribution obligations require review). C++ bridge implemented for Noteflow, informed by existing same-monorepo System Manager native process pattern.
 - Other note apps remain reference candidates; no source import or license approval.
+
+0.1.0-dev.2: no new dependency or asset imports. Note color surfaces and matching foregrounds use neutral and Iris/Lagoon/Ember/Moss light container roles from the same GC UI token blob. Retain MIT provenance and verify visual accessibility on native devices.

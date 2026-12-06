@@ -3,7 +3,7 @@
 compile_error!("Noteflow supports Linux only.");
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
     fs, io,
@@ -15,6 +15,116 @@ use std::{
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const MAX_BODY: usize = 1_048_576;
 pub const MAX_TITLE: usize = 1024;
+pub const MAX_ITEMS: usize = 100;
+pub const MAX_ITEM_BYTES: usize = 2048;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChecklistItem {
+    pub text: String,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteColor {
+    #[default]
+    Neutral,
+    Iris,
+    Lagoon,
+    Ember,
+    Moss,
+}
+impl NoteColor {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Iris => "iris",
+            Self::Lagoon => "lagoon",
+            Self::Ember => "ember",
+            Self::Moss => "moss",
+        }
+    }
+}
+impl std::str::FromStr for NoteColor {
+    type Err = Box<dyn Error>;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "neutral" => Ok(Self::Neutral),
+            "iris" => Ok(Self::Iris),
+            "lagoon" => Ok(Self::Lagoon),
+            "ember" => Ok(Self::Ember),
+            "moss" => Ok(Self::Moss),
+            _ => Err(invalid("unknown note color")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    #[default]
+    Text,
+    Checklist,
+}
+impl NoteKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Checklist => "checklist",
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Content {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub kind: NoteKind,
+    #[serde(default)]
+    pub items: Vec<ChecklistItem>,
+    #[serde(default)]
+    pub color: Option<NoteColor>,
+}
+impl Content {
+    fn checked_body(&self) -> Result<String> {
+        let body = match self.kind {
+            NoteKind::Text => {
+                if !self.items.is_empty() {
+                    return Err(invalid("text note cannot contain checklist items"));
+                }
+                self.body.clone()
+            }
+            NoteKind::Checklist => {
+                if !self.body.is_empty() || self.items.is_empty() || self.items.len() > MAX_ITEMS {
+                    return Err(invalid(
+                        "checklist requires 1–100 items and no separate body",
+                    ));
+                }
+                for i in &self.items {
+                    if i.text.trim().is_empty()
+                        || i.text.len() > MAX_ITEM_BYTES
+                        || i.text.contains(['\0', '\n', '\r'])
+                    {
+                        return Err(invalid(
+                            "checklist items must be nonempty single lines of at most 2048 bytes",
+                        ));
+                    }
+                }
+                self.items
+                    .iter()
+                    .map(|i| i.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        };
+        validate(&self.title, &body)?;
+        Ok(body)
+    }
+}
+
 const LIMIT: i64 = 200;
 const APP_ID: i64 = 0x4e46574c;
 
@@ -27,6 +137,11 @@ pub struct Note {
     pub archived: bool,
     pub trashed: bool,
     pub revision: i64,
+    pub kind: String,
+    pub color: String,
+    pub items: Vec<ChecklistItem>,
+    pub item_count: i64,
+    pub checked_count: i64,
 }
 
 pub struct Store(Connection);
@@ -97,6 +212,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         archived: r.get(4)?,
         trashed: r.get(5)?,
         revision: r.get(6)?,
+        kind: r.get(7)?,
+        color: r.get(8)?,
+        items: serde_json::from_str(&r.get::<_, String>(9)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        item_count: r.get(10)?,
+        checked_count: r.get(11)?,
     })
 }
 
@@ -145,37 +267,74 @@ impl Store {
             tx.execute_batch(include_str!("../migrations/001.sql"))?;
             tx.pragma_update(None, "application_id", APP_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if version != 1 || id != APP_ID {
+        } else if !(1..=2).contains(&version) || id != APP_ID {
             return Err(invalid("unsupported or unrecognized database"));
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("../migrations/002.sql"))?;
+            tx.pragma_update(None, "user_version", 2)?;
         }
         tx.commit()?;
         Ok(Self(c))
     }
 
     pub fn create(&self, title: &str, body: &str) -> Result<Note> {
-        validate(title, body)?;
+        self.create_content(&Content {
+            title: title.into(),
+            body: body.into(),
+            ..Content::default()
+        })
+    }
+    pub fn create_content(&self, content: &Content) -> Result<Note> {
+        let body = content.checked_body()?;
         let tx = self.0.unchecked_transaction()?;
-        let note=tx.query_row(
-            "INSERT INTO notes(title,body) VALUES(?1,?2) RETURNING id,title,body,pinned,archived,trashed,revision",
-            params![title, body], row
+        let id: i64 = tx.query_row(
+            "INSERT INTO notes(title,body,kind,color) VALUES(?1,?2,?3,?4) RETURNING id",
+            params![
+                content.title,
+                body,
+                content.kind.as_str(),
+                content.color.clone().unwrap_or_default().as_str()
+            ],
+            |r| r.get(0),
         )?;
+        replace_items(&tx, id, &content.items)?;
+        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note missing after create"))?;
         tx.commit()?;
         Ok(note)
     }
     pub fn get(&self, id: i64) -> Result<Option<Note>> {
-        Ok(self
-            .0
-            .query_row(
-                "SELECT id,title,body,pinned,archived,trashed,revision FROM notes WHERE id=?1",
-                [id],
-                row,
-            )
-            .optional()?)
+        get_note(&self.0, id)
     }
     pub fn update(&self, id: i64, revision: i64, title: &str, body: &str) -> Result<Note> {
-        validate(title, body)?;
+        self.update_content(
+            id,
+            revision,
+            &Content {
+                title: title.into(),
+                body: body.into(),
+                ..Content::default()
+            },
+        )
+    }
+    pub fn update_content(&self, id: i64, revision: i64, content: &Content) -> Result<Note> {
+        let body = content.checked_body()?;
         let tx = self.0.unchecked_transaction()?;
-        let note=tx.query_row("UPDATE notes SET title=?1,body=?2,revision=revision+1 WHERE id=?3 AND revision=?4 AND trashed=0 RETURNING id,title,body,pinned,archived,trashed,revision",params![title,body,id,revision],row).optional()?.ok_or_else(||invalid("note missing, trashed or revision conflict"))?;
+        let changed=tx.execute("UPDATE notes SET title=?1,body=?2,color=COALESCE(?3,color),revision=revision+1 WHERE id=?4 AND revision=?5 AND kind=?6 AND trashed=0",params![content.title,body,content.color.as_ref().map(NoteColor::as_str),id,revision,content.kind.as_str()])?;
+        if changed != 1 {
+            return Err(invalid(
+                "note missing, trashed, kind mismatch or revision conflict",
+            ));
+        }
+        replace_items(&tx, id, &content.items)?;
+        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note unavailable"))?;
+        tx.commit()?;
+        Ok(note)
+    }
+    pub fn color(&self, id: i64, revision: i64, color: &NoteColor) -> Result<Note> {
+        let tx = self.0.unchecked_transaction()?;
+        if tx.execute("UPDATE notes SET color=?1,revision=revision+1 WHERE id=?2 AND revision=?3 AND trashed=0",params![color.as_str(),id,revision])?!=1{return Err(invalid("note missing, trashed or revision conflict"));}
+        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note unavailable"))?;
         tx.commit()?;
         Ok(note)
     }
@@ -202,14 +361,10 @@ impl Store {
             _ => return Err(invalid("unknown state action")),
         };
         let tx = self.0.unchecked_transaction()?;
-        let note = tx
-            .query_row(
-                &format!("{sql} RETURNING id,title,body,pinned,archived,trashed,revision"),
-                params![id, revision],
-                row,
-            )
-            .optional()?
-            .ok_or_else(|| invalid("note missing, wrong state or revision conflict"))?;
+        if tx.execute(sql, params![id, revision])? != 1 {
+            return Err(invalid("note missing, wrong state or revision conflict"));
+        }
+        let note = get_note(&tx, id)?.ok_or_else(|| invalid("note unavailable"))?;
         tx.commit()?;
         Ok(note)
     }
@@ -220,23 +375,15 @@ impl Store {
         self.list_impl(view, true)
     }
     fn list_impl(&self, view: &str, preview: bool) -> Result<Vec<Note>> {
-        let sql = match view {
+        let suffix = match view {
             "active" => {
-                "SELECT id,title,body,pinned,archived,trashed,revision FROM notes WHERE archived=0 AND trashed=0 ORDER BY pinned DESC,id DESC LIMIT ?1"
+                "WHERE n.archived=0 AND n.trashed=0 ORDER BY n.pinned DESC,n.id DESC LIMIT ?1"
             }
-            "archive" => {
-                "SELECT id,title,body,pinned,archived,trashed,revision FROM notes WHERE archived=1 AND trashed=0 ORDER BY id DESC LIMIT ?1"
-            }
-            "trash" => {
-                "SELECT id,title,body,pinned,archived,trashed,revision FROM notes WHERE trashed=1 ORDER BY id DESC LIMIT ?1"
-            }
+            "archive" => "WHERE n.archived=1 AND n.trashed=0 ORDER BY n.id DESC LIMIT ?1",
+            "trash" => "WHERE n.trashed=1 ORDER BY n.id DESC LIMIT ?1",
             _ => return Err(invalid("unknown view")),
         };
-        let sql = if preview {
-            sql.replace("id,title,body,pinned", "id,title,substr(body,1,600),pinned")
-        } else {
-            sql.to_owned()
-        };
+        let sql = format!("SELECT {} FROM notes n {suffix}", select_fields(preview));
         let mut stmt = self.0.prepare(&sql)?;
         Ok(stmt
             .query_map([LIMIT], row)?
@@ -253,17 +400,11 @@ impl Store {
         if q.is_empty() || q.len() > 256 || q.contains('\0') {
             return Err(invalid("search requires 1–256 bytes without NUL"));
         }
-        // Quote the entire phrase; user input cannot introduce FTS operators.
         let phrase = format!("\"{}\"", q.replace('"', "\"\""));
-        let sql = "SELECT n.id,n.title,n.body,n.pinned,n.archived,n.trashed,n.revision FROM note_fts JOIN notes n ON n.id=note_fts.rowid WHERE note_fts MATCH ?1 AND n.archived=0 AND n.trashed=0 ORDER BY n.pinned DESC,n.id DESC LIMIT ?2";
-        let sql = if preview {
-            sql.replace(
-                "n.title,n.body,n.pinned",
-                "n.title,substr(n.body,1,600),n.pinned",
-            )
-        } else {
-            sql.to_owned()
-        };
+        let sql = format!(
+            "SELECT {} FROM note_fts JOIN notes n ON n.id=note_fts.rowid WHERE note_fts MATCH ?1 AND n.archived=0 AND n.trashed=0 ORDER BY n.pinned DESC,n.id DESC LIMIT ?2",
+            select_fields(preview)
+        );
         let mut stmt = self.0.prepare(&sql)?;
         Ok(stmt
             .query_map(params![phrase, LIMIT], row)?
@@ -276,4 +417,36 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn select_fields(preview: bool) -> String {
+    let body = if preview {
+        "substr(n.body,1,600)"
+    } else {
+        "n.body"
+    };
+    let limit = if preview { 6 } else { 100 };
+    let text = if preview {
+        "substr(text,1,120)"
+    } else {
+        "text"
+    };
+    format!("n.id,n.title,{body},n.pinned,n.archived,n.trashed,n.revision,n.kind,n.color,
+        (SELECT json_group_array(json_object('text',item_text,'checked',json(CASE checked WHEN 1 THEN 'true' ELSE 'false' END))) FROM (SELECT {text} AS item_text,checked FROM checklist_items WHERE note_id=n.id ORDER BY position LIMIT {limit})),
+        (SELECT count(*) FROM checklist_items WHERE note_id=n.id),
+        (SELECT count(*) FROM checklist_items WHERE note_id=n.id AND checked=1)")
+}
+fn get_note(c: &Connection, id: i64) -> Result<Option<Note>> {
+    let sql = format!("SELECT {} FROM notes n WHERE n.id=?1", select_fields(false));
+    Ok(c.query_row(&sql, [id], row).optional()?)
+}
+fn replace_items(c: &Connection, id: i64, items: &[ChecklistItem]) -> Result<()> {
+    c.execute("DELETE FROM checklist_items WHERE note_id=?1", [id])?;
+    let mut stmt = c.prepare(
+        "INSERT INTO checklist_items(note_id,position,text,checked) VALUES(?1,?2,?3,?4)",
+    )?;
+    for (pos, item) in items.iter().enumerate() {
+        stmt.execute(params![id, pos as i64, item.text, item.checked])?;
+    }
+    Ok(())
 }
