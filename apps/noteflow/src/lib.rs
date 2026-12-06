@@ -545,6 +545,39 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
     pub fn filtered(&self, filter: &NoteFilter, preview: bool) -> Result<Vec<Note>> {
+        self.filtered_window(filter, preview, LIMIT, None)
+    }
+    pub fn page(&self, request: &PageRequest) -> Result<NotePage> {
+        if !(1..=100).contains(&request.limit) {
+            return Err(invalid("page size must be 1–100"));
+        }
+        if request.after.as_ref().is_some_and(|c| c.id <= 0) {
+            return Err(invalid("invalid page cursor"));
+        }
+        let mut notes = self.filtered_window(
+            &request.filter,
+            true,
+            request.limit + 1,
+            request.after.as_ref(),
+        )?;
+        let next = if notes.len() > request.limit as usize {
+            notes.pop();
+            notes.last().map(|n| PageCursor {
+                id: n.id,
+                pinned: n.pinned,
+            })
+        } else {
+            None
+        };
+        Ok(NotePage { notes, next })
+    }
+    fn filtered_window(
+        &self,
+        filter: &NoteFilter,
+        preview: bool,
+        limit: i64,
+        after: Option<&PageCursor>,
+    ) -> Result<Vec<Note>> {
         let state = match filter.view.as_str() {
             "active" => "n.archived=0 AND n.trashed=0",
             "archive" => "n.archived=1 AND n.trashed=0",
@@ -582,11 +615,20 @@ impl Store {
         } else {
             "n.id DESC"
         };
+        // Fixed query fragments, never interpolated from user input.
+        // Row-value inequality follows the existing active-view composite
+        // index and lets SQLite seek at the boundary rather than rescan it.
+        let cursor_predicate = match (after.is_some(), filter.view == "active") {
+            (true, true) => "(n.pinned,n.id)<(?7,?6)",
+            (true, false) => "n.id<?6 AND ?7 IS NULL",
+            (false, _) => "?6 IS NULL AND ?7 IS NULL",
+        };
         let sql = format!(
             "SELECT {} FROM {source} WHERE {state} AND {search}
             AND (?2 IS NULL OR EXISTS(SELECT 1 FROM note_labels nl JOIN labels l ON l.id=nl.label_id
             WHERE nl.note_id=n.id AND (l.path=?2 OR substr(l.path,1,length(?2)+1)=?2||'/')))
             AND (?3 IS NULL OR n.kind=?3) AND (?4 IS NULL OR n.color=?4)
+            AND {cursor_predicate}
             ORDER BY {order} LIMIT ?5",
             select_fields(preview)
         );
@@ -598,7 +640,9 @@ impl Store {
                     label,
                     filter.kind.as_ref().map(NoteKind::as_str),
                     filter.color.as_ref().map(NoteColor::as_str),
-                    LIMIT
+                    limit,
+                    after.map(|c| c.id),
+                    after.filter(|_| filter.view == "active").map(|c| c.pinned)
                 ],
                 row,
             )?
@@ -722,6 +766,29 @@ pub struct NoteFilter {
     pub kind: Option<NoteKind>,
     #[serde(default)]
     pub color: Option<NoteColor>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PageCursor {
+    pub id: i64,
+    pub pinned: bool,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageRequest {
+    pub filter: NoteFilter,
+    #[serde(default)]
+    pub after: Option<PageCursor>,
+    #[serde(default = "default_page_size")]
+    pub limit: i64,
+}
+fn default_page_size() -> i64 {
+    48
+}
+#[derive(Debug, Serialize)]
+pub struct NotePage {
+    pub notes: Vec<Note>,
+    pub next: Option<PageCursor>,
 }
 fn normalize_label(path: &str) -> Result<String> {
     if path.len() > MAX_LABEL_BYTES || path.chars().any(|c| c.is_control() || c == ',') {

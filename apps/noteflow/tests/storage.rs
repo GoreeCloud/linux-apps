@@ -818,3 +818,306 @@ fn cli_label_assignment_catalog_and_filter() {
     let hits: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
     assert_eq!(hits, serde_json::json!([n]));
 }
+
+#[test]
+fn page_traverses_more_than_200_with_pins_and_filters() {
+    use noteflow::{Content, NoteColor, PageRequest};
+    let fixture = Fixture::new();
+    let s = fixture.store();
+    // Create the corpus in one transaction through the same schema, including
+    // real FTS triggers, to keep the scale regression independent of fsync speed.
+    let mut c = rusqlite::Connection::open(fixture.0.join("noteflow.db")).unwrap();
+    c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
+        .unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute("INSERT INTO labels(path) VALUES('Work/Projects')", [])
+        .unwrap();
+    for i in 1..=257 {
+        tx.execute(
+            "INSERT INTO notes(id,title,body,pinned,color) VALUES(?1,?2,'Coffee plan',?3,'moss')",
+            rusqlite::params![i, format!("Note {i}"), i % 11 == 0],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO note_labels SELECT ?1,id FROM labels WHERE path='Work/Projects'",
+            [i],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(c);
+    let mut q = filter("active");
+    q.label = Some("Work".into());
+    q.query = Some("coffee".into());
+    q.color = Some(NoteColor::Moss);
+    let mut request = PageRequest {
+        filter: q,
+        after: None,
+        limit: 48,
+    };
+    let mut seen = Vec::new();
+    let mut page_lengths = Vec::new();
+    loop {
+        let result = s.page(&request).unwrap();
+        page_lengths.push(result.notes.len());
+        seen.extend(result.notes.iter().map(|n| (n.pinned, n.id)));
+        let Some(cursor) = result.next else { break };
+        let last = result.notes.last().unwrap();
+        assert_eq!((cursor.pinned, cursor.id), (last.pinned, last.id));
+        request.after = Some(cursor);
+        assert!(page_lengths.len() < 8);
+    }
+    let expected: Vec<(bool, i64)> = (1..=257)
+        .rev()
+        .filter(|i| i % 11 == 0)
+        .map(|i| (true, i))
+        .chain((1..=257).rev().filter(|i| i % 11 != 0).map(|i| (false, i)))
+        .collect();
+    assert_eq!(seen, expected);
+    assert_eq!(page_lengths, [48, 48, 48, 48, 48, 17]);
+    assert_eq!(s.filtered(&request.filter, true).unwrap().len(), 200);
+    let note = s
+        .create_content(&Content {
+            title: "Long".into(),
+            body: "coffee ".repeat(500),
+            ..Default::default()
+        })
+        .unwrap();
+    let r = s
+        .page(&PageRequest {
+            filter: filter("active"),
+            after: Some(noteflow::PageCursor {
+                id: note.id + 1,
+                pinned: false,
+            }),
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(r.notes[0].id, note.id);
+    assert_eq!(r.notes[0].body.chars().count(), 600);
+}
+#[test]
+fn page_archive_trash_and_cursor_removed_from_view() {
+    use noteflow::PageRequest;
+    let f = Fixture::new();
+    let s = f.store();
+    let mut archived = Vec::new();
+    for i in 0..6 {
+        let n = s.create(&format!("Archived {i}"), "Local body").unwrap();
+        let n = if i % 2 == 0 {
+            s.state(n.id, n.revision, "pin").unwrap()
+        } else {
+            n
+        };
+        archived.push(s.state(n.id, n.revision, "archive").unwrap());
+    }
+    let mut r = PageRequest {
+        filter: filter("archive"),
+        after: None,
+        limit: 2,
+    };
+    let a = s.page(&r).unwrap();
+    assert_eq!(a.notes.iter().map(|n| n.id).collect::<Vec<_>>(), [6, 5]);
+    let last = a.notes.last().unwrap();
+    let cursor = a.next.unwrap();
+    // A cursor identifies a sort boundary; it need not reference an existing row in the view.
+    s.state(last.id, last.revision, "trash").unwrap();
+    r.after = Some(cursor);
+    let b = s.page(&r).unwrap();
+    assert_eq!(b.notes.iter().map(|n| n.id).collect::<Vec<_>>(), [4, 3]);
+    r.after = b.next;
+    let c = s.page(&r).unwrap();
+    assert_eq!(c.notes.iter().map(|n| n.id).collect::<Vec<_>>(), [2, 1]);
+    assert!(c.next.is_none());
+    let trash = s
+        .page(&PageRequest {
+            filter: filter("trash"),
+            after: None,
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(trash.notes[0].id, 5);
+    assert!(trash.next.is_none());
+}
+#[test]
+fn page_validation_empty_and_exact_tail() {
+    use noteflow::{PageCursor, PageRequest};
+    let f = Fixture::new();
+    let s = f.store();
+    let mut r = PageRequest {
+        filter: filter("active"),
+        after: None,
+        limit: 0,
+    };
+    assert!(s.page(&r).is_err());
+    r.limit = 101;
+    assert!(s.page(&r).is_err());
+    r.limit = 2;
+    r.after = Some(PageCursor {
+        id: 0,
+        pinned: false,
+    });
+    assert!(s.page(&r).is_err());
+    r.after = None;
+    let empty = s.page(&r).unwrap();
+    assert!(empty.notes.is_empty());
+    assert!(empty.next.is_none());
+    s.create("First", "One").unwrap();
+    s.create("Second", "Two").unwrap();
+    let exact = s.page(&r).unwrap();
+    assert_eq!(exact.notes.len(), 2);
+    assert!(exact.next.is_none());
+}
+#[test]
+fn cli_page_roundtrip() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let f = Fixture::new();
+    let s = f.store();
+    for i in 0..3 {
+        s.create(&format!("Note {i}"), "Coffee").unwrap();
+    }
+    let run = |input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noteflow"))
+            .arg("--data-dir")
+            .arg(&f.0)
+            .arg("page")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let result = run(r#"{"filter":{"view":"active","query":"coffee"},"limit":2}"#);
+    assert!(result.status.success());
+    let a: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(a["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(a["next"]["id"], 2);
+    let next = serde_json::json!({"filter":{"view":"active","query":"coffee"},"after":a["next"],"limit":2});
+    let result = run(&next.to_string());
+    assert!(result.status.success());
+    let b: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(b["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(b["notes"][0]["id"], 1);
+    assert!(b["next"].is_null());
+    assert!(
+        !run(r#"{"filter":{"view":"active"},"limit":101}"#)
+            .status
+            .success()
+    );
+}
+
+/// Explicit opt-in benchmark: all content is synthetic and the fixture is
+/// deleted after the test. Not a release/performance gate.
+#[test]
+#[ignore = "opt-in 100k-note synthetic scale benchmark"]
+fn flowgrid_scale_benchmark() {
+    use noteflow::{NoteColor, PageCursor, PageRequest};
+    use std::time::Instant;
+    let f = Fixture::new();
+    let s = f.store();
+    let mut c = rusqlite::Connection::open(f.0.join("noteflow.db")).unwrap();
+    c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
+        .unwrap();
+    let start = Instant::now();
+    let tx = c.transaction().unwrap();
+    tx.execute("INSERT INTO labels(path) VALUES('Work/Projects')", [])
+        .unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO notes(id,title,body,pinned,color) VALUES(?1,?2,?3,?4,?5)")
+            .unwrap();
+        let mut link = tx
+            .prepare("INSERT INTO note_labels SELECT ?1,id FROM labels WHERE path='Work/Projects'")
+            .unwrap();
+        for i in 1..=100_000_i64 {
+            let body = if i % 20 == 0 {
+                format!("Coffee planning reference {i} with local notes")
+            } else {
+                format!("Synthetic project reference {i} with local notes")
+            };
+            insert
+                .execute(rusqlite::params![
+                    i,
+                    format!("Synthetic note {i}"),
+                    body,
+                    i % 101 == 0,
+                    if i % 20 == 0 { "moss" } else { "neutral" }
+                ])
+                .unwrap();
+            if i % 20 == 0 {
+                link.execute([i]).unwrap();
+            }
+        }
+    }
+    tx.commit().unwrap();
+    drop(c);
+    println!(
+        "Fixture: 100000 synthetic notes, 5000 matching filter, build mode {}, corpus creation {:.2} s",
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+        start.elapsed().as_secs_f64()
+    );
+    let mut fts = filter("active");
+    fts.query = Some("coffee".into());
+    fts.label = Some("Work".into());
+    fts.color = Some(NoteColor::Moss);
+    let scenarios = [
+        (
+            "first page",
+            PageRequest {
+                filter: filter("active"),
+                after: None,
+                limit: 48,
+            },
+        ),
+        (
+            "deep cursor",
+            PageRequest {
+                filter: filter("active"),
+                after: Some(PageCursor {
+                    id: 20_000,
+                    pinned: false,
+                }),
+                limit: 48,
+            },
+        ),
+        (
+            "FTS + label + color",
+            PageRequest {
+                filter: fts,
+                after: None,
+                limit: 48,
+            },
+        ),
+    ];
+    for (name, req) in scenarios {
+        let first = s.page(&req).unwrap();
+        assert_eq!(first.notes.len(), 48);
+        assert!(first.next.is_some());
+        let mut timings = Vec::new();
+        for _ in 0..30 {
+            let t = Instant::now();
+            let result = s.page(&req).unwrap();
+            let elapsed = t.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(result.notes.len(), 48);
+            timings.push(elapsed);
+        }
+        timings.sort_by(f64::total_cmp);
+        println!(
+            "{name}: p50 {:.3} ms; p95 {:.3} ms; max {:.3} ms (30 warm samples)",
+            timings[14], timings[28], timings[29]
+        );
+    }
+    s.check().unwrap();
+}
