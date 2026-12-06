@@ -4,6 +4,6 @@ version = "0.1.0-dev.1"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-description = "Local read-only Linux system telemetry"
+description = "Local Linux system telemetry and guarded process control"
 [dependencies]
 gc-package-inventory = { path = "../../libs/package-inventory", features = ["local-collect"] }

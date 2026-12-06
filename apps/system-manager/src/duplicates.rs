@@ -19,7 +19,7 @@ const O_NOATIME: i32 = 0o1000000;
 extern "C" {
     fn SHA256(d: *const u8, n: usize, md: *mut u8) -> *mut u8;
 }
-fn digest(data: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn digest(data: &[u8]) -> Option<[u8; 32]> {
     let mut result = [0u8; 32];
     // OpenSSL SHA256 one-shot ABI: reads exactly n bytes, writes 32 bytes
     // to our valid exclusive output buffer. No pointers retained.

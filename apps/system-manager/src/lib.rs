@@ -1,7 +1,8 @@
-//! Read-only Linux telemetry. No shell, network, writes or privilege escalation.
+//! Linux telemetry and guarded unprivileged process control. No shell or privilege escalation.
 pub mod autostart;
 mod capacity;
 pub mod clean;
+pub mod control;
 pub mod diagnostics;
 pub mod duplicates;
 pub mod extended;
