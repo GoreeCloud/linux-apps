@@ -1,0 +1,28 @@
+name: Shared Package Inventory
+on:
+  pull_request:
+    paths:
+      - 'libs/package-inventory/**'
+      - '.github/workflows/package-inventory.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'libs/package-inventory/**'
+      - '.github/workflows/package-inventory.yml'
+permissions:
+  contents: read
+jobs:
+  package-inventory-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: libs/package-inventory
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo test --locked --offline
+      - run: cargo test --locked --offline --features local-collect
+      - run: cargo clippy --locked --offline --all-targets --features local-collect -- -D warnings

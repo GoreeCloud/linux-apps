@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QFileInfo>
 #include <QVariantMap>
 #include <QDir>
@@ -21,6 +22,58 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <unistd.h>
+
+// Fixed v1 counts-only boundary. A successful child exit alone is insufficient.
+static bool validPackageSummary(const QJsonObject &object) {
+    if(object.size()!=6 || !object.value("schema_version").isDouble() ||
+       object.value("schema_version").toDouble()!=1.0 ||
+       object.value("kind").toString()!="package_summary" ||
+       object.value("scope").toString()!="non_dpkg_application_inventory" ||
+       !object.value("complete_for_all_sources").isBool() ||
+       object.value("complete_for_all_sources").toBool() ||
+       !object.value("operations_supported").isBool() ||
+       object.value("operations_supported").toBool() ||
+       !object.value("sources").isArray()) return false;
+    const QStringList sources={"flatpak","flatpak","snap","rpm","pacman"};
+    const QStringList scopes={"user","system","system","system","system"};
+    const auto rows=object.value("sources").toArray();
+    if(rows.size()!=sources.size()) return false;
+    for(qsizetype i=0;i<rows.size();++i) {
+        if(!rows.at(i).isObject()) return false;
+        const auto row=rows.at(i).toObject();
+        if(row.size()!=4 || row.value("source").toString()!=sources.at(i) ||
+           row.value("scope").toString()!=scopes.at(i)) return false;
+        const auto state=row.value("state").toString();
+        const auto count=row.value("count");
+        if(state=="observed") {
+            if(!count.isDouble() || count.toDouble()<0 || count.toDouble()>20000 ||
+               count.toDouble()!=count.toInt(-1)) return false;
+        } else if((state!="unavailable" && state!="not_installed") || !count.isNull()) return false;
+    }
+    return true;
+}
+
+static bool packageSummaryFixturesOk() {
+    const auto valid=QJsonDocument::fromJson(R"({"schema_version":1,"kind":"package_summary","scope":"non_dpkg_application_inventory","complete_for_all_sources":false,"operations_supported":false,"sources":[{"source":"flatpak","scope":"user","state":"observed","count":0},{"source":"flatpak","scope":"system","state":"observed","count":17},{"source":"snap","scope":"system","state":"observed","count":5},{"source":"rpm","scope":"system","state":"unavailable","count":null},{"source":"pacman","scope":"system","state":"not_installed","count":null}]})").object();
+    if(!validPackageSummary(valid)) return false;
+    for(const auto &flag:{"operations_supported","complete_for_all_sources"}) {
+        auto bad=valid; bad[flag]=true;
+        if(validPackageSummary(bad)) return false;
+    }
+    auto rows=valid.value("sources").toArray();
+    auto bad=valid; auto row=rows.at(3).toObject();
+    row["count"]=0; rows[3]=row; bad["sources"]=rows;
+    if(validPackageSummary(bad)) return false;
+    rows=valid.value("sources").toArray();
+    row=rows.at(0).toObject(); row["count"]=0.5; rows[0]=row; bad["sources"]=rows;
+    if(validPackageSummary(bad)) return false;
+    rows=valid.value("sources").toArray();
+    rows[0]=rows.at(1); bad["sources"]=rows;
+    if(validPackageSummary(bad)) return false;
+    rows=valid.value("sources").toArray();
+    row=rows.at(0).toObject(); row["name"]="private-name"; rows[0]=row; bad["sources"]=rows;
+    return !validPackageSummary(bad);
+}
 
 class Bridge final : public QObject {
     Q_OBJECT
@@ -59,6 +112,7 @@ public:
                object.value("schema_version").toInt()!=1 ||
                (current=="Overview" ? object.value("scope").toString()!="linux_procfs" :
                 kind!=expectedKind)) { finishError(); return; }
+            if(current=="Packages" && !validPackageSummary(object)) { finishError(); return; }
             values=object.toVariantMap();
             message.clear(); active=false; emit busyChanged(); emit changed();
           });
@@ -113,6 +167,12 @@ public:
         values.clear();
         launch("Duplicates",{"storage","duplicates",path,"--json"});
     }
+    Q_INVOKABLE void observePackages() {
+        if(active) return;
+        values.clear();
+        expectedKind="package_summary";
+        launch("Packages",{"packages","summary","--json"});
+    }
     Q_INVOKABLE void previewCleaner() {
         if(active) return;
         expectedKind="clean_preview";
@@ -138,7 +198,7 @@ private:
         emit busyChanged(); emit changed();
         child.setProgram(executable); child.setArguments(args);
         child.setWorkingDirectory(binaryDir);
-        child.start(QIODevice::ReadOnly); timeout.start(5000);
+        child.start(QIODevice::ReadOnly); timeout.start(requested=="Packages" ? 32000 : 5000);
     }
     static constexpr qsizetype maxOutput=4*1024*1024;
     QProcess child;
@@ -187,6 +247,7 @@ int main(int argc,char **argv) {
     engine.load(QUrl("qrc:/Main.qml"));
     if(engine.rootObjects().isEmpty()) return 1;
     if(app.arguments().contains("--self-test")) {
+        if(!packageSummaryFixturesOk()){ qWarning("Package summary fixture contract failed"); return 1; }
         QObject *root=engine.rootObjects().first();
         root->setProperty("paused",true);
         QTemporaryDir fixture;
@@ -199,7 +260,7 @@ int main(int argc,char **argv) {
         QFile nested(fixture.filePath("alpha/nested/sample"));
         if(!nested.open(QIODevice::WriteOnly) || nested.write("defg",4)!=4) return 1;
         nested.close();
-        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Duplicates","Cleaner","Hardware","Network","Services","Startup","Desktop Startup","Diagnostics"};
+        QStringList pages={"Overview","CPU","Processes","Hierarchy","Inspector","Memory","Storage","Analysis","Duplicates","Cleaner","Hardware","Network","Services","Startup","Desktop Startup","Diagnostics","Packages"};
         const bool capturePreview=app.arguments().contains("--capture-preview");
         QTemporaryDir captures(QDir::tempPath()+"/gc-system-visual-XXXXXX");
         if(capturePreview){
@@ -420,9 +481,18 @@ int main(int argc,char **argv) {
                     qWarning("Desktop qualification failed: aggregate screenshot capture"); app.exit(1); return;
                 }
             }
+            if(pages.at(step)=="Packages") {
+                const auto rows=bridge.data().value("sources").toList();
+                if(rows.size()!=5 || !root->property("manualPage").toBool() ||
+                   root->property("packageRows").toList().size()!=5 ||
+                   !root->findChild<QObject *>("packageObserveButton")) {
+                    qWarning("Desktop qualification failed: package summary"); app.exit(1);return;
+                }
+                qInfo("Package summary view and strict contract fixtures passed");
+            }
             if(++step==pages.size()) {
                 poll.stop();
-                QTimer::singleShot(350,&app,[&]{ qInfo("Desktop self-test passed: sixteen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, storage filter/selection/scale/filesystem accounting, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); }); return;
+                QTimer::singleShot(350,&app,[&]{ qInfo("Desktop self-test passed: seventeen views, responsive navigation/glyphs, queued navigation and selector labels, protected scan, storage filter/selection/scale/filesystem accounting, process filter/hierarchy/inspection, synthetic scan/map drill-down, duplicate fixture, isolated cleaner preview, hardware/network, services/startup/desktop autostart and diagnostics"); app.exit(0); }); return;
             }
             root->setProperty("darkMode",step%2==0 || (capturePreview && pages.at(step)=="CPU"));
             root->setProperty("width",step%3==0 ? 720 : step%3==1 ? 1050 : 1150);
@@ -464,13 +534,23 @@ int main(int argc,char **argv) {
                 qputenv("XDG_CURRENT_DESKTOP","GNOME");
                 bridge.refresh("Desktop Startup");
             }
+            if(pages.at(step)=="Packages") {
+                if(bridge.busy() || !root->property("manualPage").toBool() ||
+                   !root->property("packageRows").toList().isEmpty()){
+                    qWarning("Desktop qualification failed: package observation must be opt-in"); app.exit(1);return;
+                }
+                auto *button=root->findChild<QObject *>("packageObserveButton");
+                if(!button || !QMetaObject::invokeMethod(button,"clicked") || !bridge.busy()){
+                    qWarning("Desktop qualification failed: explicit package observation"); app.exit(1);return;
+                }
+            }
             if(pages.at(step)=="Cleaner") {
                 // Self-test only: route the explicit preview into the disposable fixture.
                 qputenv("XDG_CACHE_HOME",fixture.path().toUtf8());
                 bridge.previewCleaner();
             }
         });
-        QTimer::singleShot(25000,&app,[&]{qWarning("Desktop qualification timed out"); app.exit(1);});
+        QTimer::singleShot(60000,&app,[&]{qWarning("Desktop qualification timed out"); app.exit(1);});
         poll.start(75);
         return app.exec();
     }
