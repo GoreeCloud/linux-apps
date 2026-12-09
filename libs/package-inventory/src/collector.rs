@@ -81,6 +81,83 @@ pub fn observe(source: Source) -> Result<Vec<Entry>, State> {
     }
 }
 
+/// Observe only the fixed host dpkg status database, without invoking dpkg/APT.
+/// This is not a complete inventory or a transaction-consistent snapshot.
+/// Keep Source::ALL unchanged for existing five-scope schema-v1 consumers.
+pub fn observe_dpkg() -> Result<Vec<crate::dpkg::DpkgPackage>, State> {
+    use crate::dpkg::{parse_status, MAX_STATUS_BYTES};
+    use std::fs::{self, File};
+    use std::os::unix::fs::MetadataExt;
+
+    if !unprivileged() {
+        return Err(State::Unavailable);
+    }
+    for path in ["/", "/var", "/var/lib"] {
+        if !safe_db_object(path, true) {
+            return Err(State::Unavailable);
+        }
+    }
+    let dir = "/var/lib/dpkg";
+    let path = "/var/lib/dpkg/status";
+    let missing = |err: std::io::Error| {
+        if err.kind() == std::io::ErrorKind::NotFound && !Path::new("/usr/bin/dpkg").is_file() {
+            State::NotInstalled
+        } else {
+            State::Unavailable
+        }
+    };
+    let dir_meta = fs::symlink_metadata(dir).map_err(missing)?;
+    if !dir_meta.is_dir() || dir_meta.uid() != 0 || dir_meta.mode() & 0o022 != 0 {
+        return Err(State::Unavailable);
+    }
+    let acceptable = |m: &fs::Metadata| {
+        m.is_file()
+            && m.uid() == 0
+            && m.mode() & 0o022 == 0
+            && m.len() > 0
+            && m.len() <= MAX_STATUS_BYTES as u64
+    };
+    let same = |a: &fs::Metadata, b: &fs::Metadata| {
+        a.dev() == b.dev()
+            && a.ino() == b.ino()
+            && a.len() == b.len()
+            && a.mode() == b.mode()
+            && a.uid() == b.uid()
+            && a.mtime() == b.mtime()
+            && a.mtime_nsec() == b.mtime_nsec()
+            && a.ctime() == b.ctime()
+            && a.ctime_nsec() == b.ctime_nsec()
+    };
+    let first = fs::symlink_metadata(path).map_err(missing)?;
+    if !acceptable(&first) {
+        return Err(State::Unavailable);
+    }
+    // Only root-controlled fixed ancestors are accepted. No supplied paths.
+    // Recheck the opened descriptor and pathname before accepting bytes.
+    let mut file = File::open(path).map_err(|_| State::Unavailable)?;
+    let opened = file.metadata().map_err(|_| State::Unavailable)?;
+    if !acceptable(&opened) || !same(&first, &opened) {
+        return Err(State::Unavailable);
+    }
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_STATUS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| State::Unavailable)?;
+    let after = file.metadata().map_err(|_| State::Unavailable)?;
+    let current = fs::symlink_metadata(path).map_err(|_| State::Unavailable)?;
+    if bytes.len() as u64 != opened.len()
+        || !same(&opened, &after)
+        || !acceptable(&current)
+        || !same(&opened, &current)
+        || !bytes.ends_with(b"\n")
+    {
+        return Err(State::Unavailable);
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| State::Unavailable)?;
+    parse_status(text).map_err(|_| State::Unavailable)
+}
+
 fn native_os() -> Option<String> {
     let mut raw = String::new();
     std::fs::File::open("/etc/os-release")
@@ -285,6 +362,14 @@ mod tests {
                 count
             );
         }
+    }
+
+    #[test]
+    #[ignore = "explicit owner-local read-only observation"]
+    fn live_dpkg_count() {
+        assert!(unprivileged());
+        let rows = observe_dpkg().expect("fixed host dpkg inventory unavailable");
+        println!("DPKG_OBSERVED_COUNT {}", rows.len());
     }
 
     #[test]
