@@ -1,0 +1,10 @@
+[package]
+name = "gc-uninstaller"
+version = "0.1.0-dev.15"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "Read-only Linux package inventory and removal preflight"
+
+[dependencies]
+gc-package-inventory = { path = "../../libs/package-inventory", features = ["local-collect"] }

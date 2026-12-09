@@ -1,0 +1,237 @@
+name: Uninstaller Linux
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/uninstaller
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Shared Rust inventory library
+        run: |
+          cargo fmt --manifest-path ../../libs/package-inventory/Cargo.toml --check
+          cargo clippy --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline --features local-collect --all-targets -- -D warnings
+          cargo test --manifest-path ../../libs/package-inventory/Cargo.toml --locked --offline --features local-collect
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - run: cargo test --locked --offline
+      - run: cargo build --locked --offline
+      - name: Live read-only smoke
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          exe = "target/debug/gc-uninstaller"
+          def run(*args):
+              return json.loads(subprocess.check_output([exe, *args]))
+          inv = run("apps", "list", "--format", "json")
+          assert inv["schema_version"] == 1 and inv["rows"]
+          assert not inv["complete_for_all_sources"]
+          p = inv["rows"][0]
+          assert run("apps", "inspect", p["id"])["package"] == p
+          plan = run("remove", p["id"], "--dry-run")
+          assert not plan["execution_allowed"] and not plan["solver_verified"]
+          assert plan["preserve_personal_data"] and plan["reclaimable_bytes"] is None
+          assert subprocess.run([exe, "remove", p["id"]], capture_output=True).returncode == 2
+          print("Read-only inventory and preflight smoke passed")
+          PY
+      - name: Native APT simulation (no mutation)
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          exe = "target/debug/gc-uninstaller"
+          inv = json.loads(subprocess.check_output([exe, "apps", "list", "--format", "json"]))
+          candidates = [p for p in inv["rows"] if p["name"] in ("jq", "tree", "zip", "unzip") and not p["protected_or_uncertain"]]
+          assert candidates, "runner has no suitable fixture package"
+          p = candidates[0]
+          before = open("/var/lib/dpkg/status", "rb").read()
+          plan = json.loads(subprocess.check_output([exe, "remove", p["id"], "--dry-run", "--simulate-apt"]))
+          assert plan["solver_observed"] and not plan["solver_verified"] and not plan["execution_allowed"]
+          assert not plan["lock_bound"] and plan["reclaimable_bytes"] is None
+          assert any(a["id"] == p["id"] for a in plan["affected"])
+          assert subprocess.run([exe, "remove", "apt", "--dry-run", "--simulate-apt"], capture_output=True).returncode == 2
+          assert before == open("/var/lib/dpkg/status", "rb").read()
+          print("Native APT read-only simulation and protected-target refusal passed")
+          PY
+      - name: Shared package inventory contract
+        run: |
+          python3 -I -B ../../tools/package_catalog_contract.py --self-test
+          set -o pipefail
+          target/debug/gc-uninstaller apps catalog --format json | python3 -I -B ../../tools/package_catalog_contract.py
+      - name: Unified catalog contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe = "target/debug/gc-uninstaller"
+          c = json.loads(subprocess.check_output([exe, "apps", "catalog", "--format", "json"]))
+          assert c["kind"] == "application_catalog" and c["execution_allowed"] is False
+          assert c["complete_for_all_sources"] is False
+          assert len(c["sources"]) == 6 and len({r["id"] for r in c["rows"]}) == len(c["rows"])
+          for s in c["sources"]:
+              assert s["state"] in ("observed", "unavailable", "not_installed")
+              assert s["count"] == sum(r["source"] == s["source"] and r["scope"] == s["scope"] for r in c["rows"]) if s["state"] == "observed" else s["count"] is None
+          assert any(s["source"] == "dpkg" and s["state"] == "observed" and s["count"] > 0 for s in c["sources"])
+          assert all(r["protected_or_uncertain"] and r["preview_supported"] is False for r in c["rows"] if r["source"] != "dpkg")
+          assert subprocess.run([exe, "remove", "flatpak:system:org.example.App:x86_64:stable", "--dry-run", "--simulate-apt"],capture_output=True).returncode == 2
+          print("Unified catalog and cross-source refusal passed")
+          PYTEST
+      - name: DeepScan manifest evidence
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          inv=json.loads(subprocess.check_output([exe,"apps","list","--format","json"]))
+          for name in ("apt","ca-certificates"):
+              p=next(r for r in inv["rows"] if r["name"]==name)
+              r=json.loads(subprocess.check_output([exe,"scan",p["id"],"--format","json"]))
+              assert r["target"]["id"]==p["id"] and r["kind"]=="package_file_evidence"
+              assert r["path_count"]==len(r["rows"])>0 and sum(r["categories"].values())==len(r["rows"])
+              assert not r["execution_allowed"] and not r["personal_data_scanned"] and not r["residual_scan_performed"] and r["reclaimable_bytes"] is None
+              assert all(not x["cleanup_allowed"] and not x["existence_verified"] and not x["exclusive_ownership_verified"] for x in r["rows"])
+          assert subprocess.run([exe,"scan","../../etc","--format","json"],capture_output=True).returncode==2
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("DeepScan manifest evidence passed")
+          PYTEST
+      - name: Declared dependency evidence
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          inv=json.loads(subprocess.check_output([exe,"apps","list","--format","json"]))
+          for name in ("apt","libc6"):
+              p=next(r for r in inv["rows"] if r["name"]==name)
+              r=json.loads(subprocess.check_output([exe,"dependencies",p["id"],"--format","json"]))
+              assert r["target"]["id"]==p["id"] and r["kind"]=="package_dependency_evidence"
+              assert r["direct_count"]==len(r["direct"])>0 and r["reverse_count"]==len(r["reverse"])
+              assert not r["execution_allowed"] and not r["solver_verified"] and not r["lock_bound"] and not r["architecture_and_version_resolution"] and not r["orphan_detection_supported"]
+              assert all(not x["satisfaction_verified"] and x["alternatives"] for x in r["direct"]+r["reverse"])
+          assert subprocess.run([exe,"dependencies","../../etc","--format","json"],capture_output=True).returncode==2
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("Declared dependency evidence passed")
+          PYTEST
+      - name: Launcher evidence contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess, pathlib, stat
+          exe="target/debug/gc-uninstaller"
+          p=pathlib.Path("/usr/share/applications")
+          if p.is_dir() and subprocess.run(["dpkg-query","-S","/usr/share/applications/*.desktop"],capture_output=True).returncode==0:
+              before=open("/var/lib/dpkg/status","rb").read()
+              safe=all((lambda m: stat.S_ISDIR(m.st_mode) and m.st_uid==0 and not m.st_mode & 0o022)(pathlib.Path(d).lstat()) for d in ("/","/usr","/usr/share","/usr/share/applications"))
+              proc=subprocess.run([exe,"apps","launchers","--format","json"],capture_output=True,text=True)
+              if not safe:
+                  assert proc.returncode==2 and not proc.stdout and "system launcher directory unavailable or unsafe" in proc.stderr
+                  print("Unsafe launcher directory refusal passed")
+                  assert before==open("/var/lib/dpkg/status","rb").read()
+                  raise SystemExit(0)
+              assert proc.returncode==0,proc.stderr
+              r=json.loads(proc.stdout)
+              assert r["kind"]=="system_launcher_evidence" and r["row_count"]==len(r["rows"])
+              assert not r["launch_allowed"] and not r["execution_allowed"] and not r["user_directories_scanned"]
+              assert all(not x["launch_allowed"] for x in r["rows"])
+              assert r["ownership_state"]=="observed" and 1<=r["ownership_attempts"]<=2
+              assert r["matched_count"]==sum(x["ownership_record_matched"] for x in r["rows"])
+              assert before==open("/var/lib/dpkg/status","rb").read()
+              print("Launcher evidence contract passed")
+          else:
+              print("No owned system desktop entries on runner; parser fixtures exercised")
+          PYTEST
+      - name: Bounded filesystem metadata contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          inv=json.loads(subprocess.check_output([exe,"apps","list","--format","json"]))
+          p=next(r for r in inv["rows"] if r["name"]=="apt")
+          r=json.loads(subprocess.check_output([exe,"scan",p["id"],"--observe-system","--format","json"]))
+          assert r["system_metadata_requested"] and not r["execution_allowed"] and r["reclaimable_bytes"] is None
+          assert not r["personal_data_scanned"] and not r["residual_scan_performed"]
+          assert len(r["rows"])==r["path_count"]>0
+          for x in r["rows"]:
+              m=x["filesystem_observation"]
+              assert not x["cleanup_allowed"] and not x["exclusive_ownership_verified"] and not m["cleanup_allowed"]
+              assert x["existence_verified"] == (m["state"]=="observed")
+              if m["state"]=="observed":
+                  assert x["path"].startswith(("/usr/","/etc")) and m["device"] and m["inode"]
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("Bounded filesystem metadata contract passed")
+          PYTEST
+      - name: Read-only system service evidence contract
+        run: |
+          python3 - <<'PYTEST'
+          import json, subprocess
+          exe="target/debug/gc-uninstaller"
+          before=open("/var/lib/dpkg/status","rb").read()
+          r=json.loads(subprocess.check_output([exe,"services","list","--format","json"]))
+          assert r["kind"]=="system_service_evidence" and r["scope"]=="system" and r["row_count"]==len(r["rows"])
+          assert not r["execution_allowed"] and not r["control_allowed"] and not r["complete_for_all_units"]
+          assert all(r[k] in ("observed","unavailable") for k in ("unit_files_state","runtime_state","ownership_state"))
+          assert all(not x["control_allowed"] and not x["effective_owner_verified"] for x in r["rows"])
+          assert subprocess.run([exe,"services","stop","demo.service","--format","json"],capture_output=True).returncode==2
+          assert before==open("/var/lib/dpkg/status","rb").read()
+          print("Read-only system service evidence contract passed")
+          PYTEST
+  qtquick-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build native Rust CLI
+        working-directory: apps/uninstaller
+        run: cargo build --release --locked --offline
+      - name: Runner-only Qt dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl-dev libopengl-dev libegl-dev libxkbcommon-dev xterm
+      - name: Exact Qt SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/pip" install --disable-pip-version-check --no-cache-dir "aqtinstall==3.3.0"
+          "$RUNNER_TEMP/aqt-venv/bin/aqt" install-qt linux desktop 6.12.0 linux_gcc_64 --outputdir "$RUNNER_TEMP/Qt"
+      - name: Build desktop
+        working-directory: apps/uninstaller
+        run: |
+          cmake -S ui -B "$RUNNER_TEMP/uninstaller-ui" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.12.0/gcc_64" -DGC_UNINSTALLER_CLI="$PWD/target/release/gc-uninstaller" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/uninstaller-ui" --parallel 2
+      - name: Native offscreen interaction
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          sha256sum /var/lib/dpkg/status > "$RUNNER_TEMP/dpkg-before"
+          args=()
+          if python3 - <<'PYTEST'
+          import os,stat,sys
+          paths=("/","/usr","/usr/share","/usr/share/applications")
+          safe=all((lambda m: stat.S_ISDIR(m.st_mode) and m.st_uid==0 and not m.st_mode & 0o022)(os.lstat(p)) for p in paths)
+          sys.exit(0 if safe else 1)
+          PYTEST
+          then
+            echo "Qualifying trusted launcher directory"
+          else
+            args+=(--expect-launcher-refusal)
+            echo "Qualifying unsafe launcher directory refusal"
+          fi
+          mkdir -m 700 "$RUNNER_TEMP/uninstaller-alias"
+          ln -s "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller" "$RUNNER_TEMP/uninstaller-alias/goreecloud-uninstaller"
+          ln -s "$RUNNER_TEMP/uninstaller-ui/gc-uninstaller" "$RUNNER_TEMP/uninstaller-alias/gc-uninstaller"
+          timeout 95s "$RUNNER_TEMP/uninstaller-alias/goreecloud-uninstaller" --self-test "${args[@]}" >"$RUNNER_TEMP/ui.log" 2>&1 || { cat "$RUNNER_TEMP/ui.log"; exit 1; }
+          cat "$RUNNER_TEMP/ui.log"
+          grep -F "Desktop self-test passed" "$RUNNER_TEMP/ui.log"
+          ! grep -Ei 'QQmlApplicationEngine failed|TypeError:|ReferenceError:|module .* is not installed|Unable to assign|Cannot assign|Binding loop' "$RUNNER_TEMP/ui.log"
+          sha256sum --check "$RUNNER_TEMP/dpkg-before"
+      - name: Isolated launcher fault injection
+        run: python3 apps/uninstaller/scripts/test-launcher-faults.py "$RUNNER_TEMP/uninstaller-ui/goreecloud-uninstaller"
