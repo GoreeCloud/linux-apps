@@ -24,19 +24,19 @@
 #include <QQuickWindow>
 #include <unistd.h>
 
-// Fixed v1 counts-only boundary. A successful child exit alone is insufficient.
+// Fixed v2 six-scope counts-only boundary. A successful child exit alone is insufficient.
 static bool validPackageSummary(const QJsonObject &object) {
     if(object.size()!=6 || !object.value("schema_version").isDouble() ||
-       object.value("schema_version").toDouble()!=1.0 ||
+       object.value("schema_version").toDouble()!=2.0 ||
        object.value("kind").toString()!="package_summary" ||
-       object.value("scope").toString()!="non_dpkg_application_inventory" ||
+       object.value("scope").toString()!="package_inventory" ||
        !object.value("complete_for_all_sources").isBool() ||
        object.value("complete_for_all_sources").toBool() ||
        !object.value("operations_supported").isBool() ||
        object.value("operations_supported").toBool() ||
        !object.value("sources").isArray()) return false;
-    const QStringList sources={"flatpak","flatpak","snap","rpm","pacman"};
-    const QStringList scopes={"user","system","system","system","system"};
+    const QStringList sources={"dpkg","flatpak","flatpak","snap","rpm","pacman"};
+    const QStringList scopes={"system","user","system","system","system","system"};
     const auto rows=object.value("sources").toArray();
     if(rows.size()!=sources.size()) return false;
     for(qsizetype i=0;i<rows.size();++i) {
@@ -55,15 +55,15 @@ static bool validPackageSummary(const QJsonObject &object) {
 }
 
 static bool packageSummaryFixturesOk() {
-    const auto valid=QJsonDocument::fromJson(R"({"schema_version":1,"kind":"package_summary","scope":"non_dpkg_application_inventory","complete_for_all_sources":false,"operations_supported":false,"sources":[{"source":"flatpak","scope":"user","state":"observed","count":0},{"source":"flatpak","scope":"system","state":"observed","count":17},{"source":"snap","scope":"system","state":"observed","count":5},{"source":"rpm","scope":"system","state":"unavailable","count":null},{"source":"pacman","scope":"system","state":"not_installed","count":null}]})").object();
+    const auto valid=QJsonDocument::fromJson(R"({"schema_version":2,"kind":"package_summary","scope":"package_inventory","complete_for_all_sources":false,"operations_supported":false,"sources":[{"source":"dpkg","scope":"system","state":"observed","count":2532},{"source":"flatpak","scope":"user","state":"observed","count":0},{"source":"flatpak","scope":"system","state":"observed","count":17},{"source":"snap","scope":"system","state":"observed","count":5},{"source":"rpm","scope":"system","state":"unavailable","count":null},{"source":"pacman","scope":"system","state":"not_installed","count":null}]})").object();
     if(!validPackageSummary(valid)) return false;
     for(const auto &flag:{"operations_supported","complete_for_all_sources"}) {
         auto bad=valid; bad[flag]=true;
         if(validPackageSummary(bad)) return false;
     }
     auto rows=valid.value("sources").toArray();
-    auto bad=valid; auto row=rows.at(3).toObject();
-    row["count"]=0; rows[3]=row; bad["sources"]=rows;
+    auto bad=valid; auto row=rows.at(4).toObject();
+    row["count"]=0; rows[4]=row; bad["sources"]=rows;
     if(validPackageSummary(bad)) return false;
     rows=valid.value("sources").toArray();
     row=rows.at(0).toObject(); row["count"]=0.5; rows[0]=row; bad["sources"]=rows;
@@ -73,7 +73,14 @@ static bool packageSummaryFixturesOk() {
     if(validPackageSummary(bad)) return false;
     rows=valid.value("sources").toArray();
     row=rows.at(0).toObject(); row["name"]="private-name"; rows[0]=row; bad["sources"]=rows;
-    return !validPackageSummary(bad);
+    if(validPackageSummary(bad)) return false;
+    bad=valid; bad["schema_version"]=1;
+    if(validPackageSummary(bad)) return false;
+    bad=valid; rows=valid.value("sources").toArray(); rows.removeFirst(); bad["sources"]=rows;
+    if(validPackageSummary(bad)) return false;
+    bad=valid; rows=valid.value("sources").toArray(); row=rows.at(0).toObject();
+    row["state"]="unavailable"; row["count"]=QJsonValue(QJsonValue::Null); rows[0]=row; bad["sources"]=rows;
+    return validPackageSummary(bad);
 }
 
 class Bridge final : public QObject {
@@ -110,7 +117,7 @@ public:
             const auto object=doc.object();
             const auto kind=object.value("kind").toString();
             if(parse.error!=QJsonParseError::NoError || !doc.isObject() ||
-               object.value("schema_version").toInt()!=1 ||
+               object.value("schema_version").toInt()!=(current=="Packages" ? 2 : 1) ||
                (current=="Overview" ? object.value("scope").toString()!="linux_procfs" :
                 kind!=expectedKind)) { finishError(); return; }
             if(current=="Packages" && !validPackageSummary(object)) { finishError(); return; }
@@ -198,7 +205,7 @@ public:
         if(active) return;
         values.clear();
         expectedKind="package_summary";
-        launch("Packages",{"packages","summary","--json"});
+        launch("Packages",{"packages","summary","--all-sources","--json"});
     }
     Q_INVOKABLE void previewCleaner() {
         if(active) return;
@@ -225,7 +232,7 @@ private:
         emit busyChanged(); emit changed();
         child.setProgram(executable); child.setArguments(args);
         child.setWorkingDirectory(binaryDir);
-        child.start(QIODevice::ReadOnly); timeout.start(requested=="Packages" ? 32000 : 5000);
+        child.start(QIODevice::ReadOnly); timeout.start(requested=="Packages" ? 40000 : 5000);
     }
     static constexpr qsizetype maxOutput=4*1024*1024;
     QProcess child;
@@ -528,12 +535,12 @@ int main(int argc,char **argv) {
             }
             if(pages.at(step)=="Packages") {
                 const auto rows=bridge.data().value("sources").toList();
-                if(rows.size()!=5 || !root->property("manualPage").toBool() ||
-                   root->property("packageRows").toList().size()!=5 ||
+                if(rows.size()!=6 || !root->property("manualPage").toBool() ||
+                   root->property("packageRows").toList().size()!=6 ||
                    !root->findChild<QObject *>("packageObserveButton")) {
                     qWarning("Desktop qualification failed: package summary"); app.exit(1);return;
                 }
-                qInfo("Package summary view and strict contract fixtures passed");
+                qInfo("Six-scope package summary view and strict contract fixtures passed");
             }
             if(++step==pages.size()) {
                 poll.stop();

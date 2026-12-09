@@ -46,7 +46,19 @@ jobs:
               if s["source"] in ("rpm","pacman"): assert s["state"]!="observed"
           for args in (["packages","summary"],["packages","remove","sample","--json"],["packages","summary","/tmp/db","--json"]):
               assert subprocess.run([exe,*args],capture_output=True).returncode==2
-          print("Package summary privacy, scope and refusal checks passed")
+          all_sources=json.loads(subprocess.check_output([exe,"packages","summary","--all-sources","--json"],timeout=50))
+          assert set(all_sources)==set(r)
+          assert all_sources["schema_version"]==2 and all_sources["scope"]=="package_inventory"
+          assert all_sources["kind"]=="package_summary" and all_sources["complete_for_all_sources"] is False and all_sources["operations_supported"] is False
+          assert [(s["source"],s["scope"]) for s in all_sources["sources"]]==[("dpkg","system"),("flatpak","user"),("flatpak","system"),("snap","system"),("rpm","system"),("pacman","system")]
+          for s in all_sources["sources"]:
+              assert set(s)=={"source","scope","state","count"}
+              assert s["state"] in ("observed","unavailable","not_installed")
+              assert (type(s["count"]) is int and 0<=s["count"]<=20000) if s["state"]=="observed" else s["count"] is None
+          assert all_sources["sources"][0]["state"]=="observed"
+          for args in (["packages","summary","--all-sources"],["packages","summary","--all-sources","--all-sources","--json"],["packages","summary","--all-sources","/tmp/db","--json"]):
+              assert subprocess.run([exe,*args],capture_output=True).returncode==2
+          print("Legacy and v2 package summary privacy, scope and refusal checks passed")
           PYTEST
       - name: Live read-only CLI
         run: |

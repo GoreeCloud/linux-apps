@@ -624,7 +624,7 @@ ApplicationWindow {
             Label { text: "Package inventory summary"; font.pixelSize: 20; font.weight: Font.DemiBold; color: window.ink }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
-                text: "Inspect installed applications on demand. Counts and availability stay local; no package identities, versions, or installation actions."
+                text: "Inspect local package inventory on demand. Counts and availability stay local; no package identities, versions, or installation actions."
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -639,7 +639,7 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; color: window.soft
-                text: "Five non-dpkg scopes only. APT/dpkg is not included. Unavailable is not zero; counts may overlap across managers. No complete inventory claim."
+                text: "Six scopes, including installed dpkg records (not all APT states). Unavailable is not zero; counts may overlap across managers. No complete inventory claim."
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 12
@@ -658,7 +658,7 @@ ApplicationWindow {
                         Layout.fillWidth: true; Layout.minimumHeight: 48; spacing: 12
                         Label {
                             Layout.fillWidth: true; elide: Text.ElideRight; color: window.ink
-                            text: ({"flatpak":"Flatpak","snap":"Snap","rpm":"RPM","pacman":"Pacman"})[modelData.source]+" · "+(modelData.scope==="user" ? "User" : "System")
+                            text: ({"dpkg":"dpkg","flatpak":"Flatpak","snap":"Snap","rpm":"RPM","pacman":"Pacman"})[modelData.source]+" · "+(modelData.scope==="user" ? "User" : "System")
                             textFormat: Text.PlainText
                         }
                         Label {
