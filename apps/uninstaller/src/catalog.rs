@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Read-only multi-manager catalog. Non-dpkg sources never authorize removal.
-use crate::{inventory, json_string, Package};
+use crate::{inventory_state, json_string, Package};
 use gc_package_inventory::{
     collector::{observe, Source, State},
     Entry,
 };
-use std::path::Path;
 
 fn entry_json(entry: &Entry) -> String {
     format!(
@@ -50,7 +49,7 @@ fn append(
 pub fn catalog() -> String {
     let mut rows = Vec::new();
     let mut statuses = Vec::new();
-    match inventory() {
+    match inventory_state() {
         Ok(items) => {
             statuses.push(source_status(
                 "dpkg",
@@ -60,14 +59,7 @@ pub fn catalog() -> String {
             ));
             rows.extend(items.iter().map(Package::json));
         }
-        Err(_) => {
-            let state = if Path::new("/var/lib/dpkg/status").exists() {
-                State::Unavailable
-            } else {
-                State::NotInstalled
-            };
-            statuses.push(source_status("dpkg", "system", state, 0));
-        }
+        Err(state) => statuses.push(source_status("dpkg", "system", state, 0)),
     }
     for source in Source::ALL {
         append(

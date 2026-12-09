@@ -6,11 +6,11 @@ pub mod dependencies;
 mod fs_evidence;
 pub mod launchers;
 pub mod services;
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
+use gc_package_inventory::collector::{observe_dpkg, State};
+use gc_package_inventory::dpkg::DpkgPackage;
+pub(crate) use gc_package_inventory::dpkg::{valid_arch, valid_name};
 
-const LIMIT: u64 = 64 * 1024 * 1024;
+const LIMIT: u64 = gc_package_inventory::dpkg::MAX_STATUS_BYTES as u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -24,27 +24,18 @@ pub struct Package {
     pub held: bool,
 }
 
-fn valid_name(s: &str) -> bool {
-    s.len() >= 2
-        && s.len() <= 255
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
-}
-
-fn valid_arch(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-fn flag(s: Option<&&str>) -> Option<bool> {
-    match s.copied() {
-        None | Some("no") => Some(false),
-        Some("yes") => Some(true),
-        _ => None,
+impl From<DpkgPackage> for Package {
+    fn from(item: DpkgPackage) -> Self {
+        Self {
+            name: item.name,
+            arch: item.arch,
+            version: item.version,
+            installed_kib: item.installed_kib,
+            essential: item.essential,
+            priority: item.priority,
+            protected: item.protected,
+            held: item.held,
+        }
     }
 }
 
@@ -114,95 +105,16 @@ pub fn json_string(value: &str) -> String {
 }
 
 pub fn parse_status(input: &str) -> Result<Vec<Package>, &'static str> {
-    let mut packages = BTreeMap::new();
-    let mut fields = BTreeMap::new();
-    let finish = |fields: &mut BTreeMap<&str, &str>, packages: &mut BTreeMap<String, Package>| {
-        if fields.is_empty() {
-            return Ok(());
-        }
-        let status = fields.get("Status").ok_or("missing status")?;
-        let tokens: Vec<_> = status.split_whitespace().collect();
-        if tokens.len() != 3 {
-            return Err("invalid status");
-        }
-        if tokens[2] == "installed" {
-            if tokens[1] != "ok" || !matches!(tokens[0], "install" | "hold" | "deinstall" | "purge")
-            {
-                return Err("uncertain installed state");
-            }
-            let name = *fields.get("Package").ok_or("missing package")?;
-            let arch = *fields.get("Architecture").ok_or("missing architecture")?;
-            let version = *fields.get("Version").ok_or("missing version")?;
-            if !valid_name(name)
-                || !valid_arch(arch)
-                || version.is_empty()
-                || version.len() > 512
-                || version.chars().any(char::is_control)
-            {
-                return Err("invalid package identity");
-            }
-            let p = Package {
-                name: name.into(),
-                arch: arch.into(),
-                version: version.into(),
-                installed_kib: fields.get("Installed-Size").and_then(|s| s.parse().ok()),
-                essential: flag(fields.get("Essential")),
-                protected: flag(fields.get("Protected")),
-                priority: fields.get("Priority").copied().unwrap_or("").into(),
-                held: tokens[0] != "install",
-            };
-            if packages.insert(p.id(), p).is_some() {
-                return Err("duplicate installed identity");
-            }
-        }
-        fields.clear();
-        Ok(())
-    };
-    for line in input.lines().chain(std::iter::once("")) {
-        if line.is_empty() {
-            finish(&mut fields, &mut packages)?;
-        } else if line.starts_with([' ', '\t']) {
-            // Continuation fields (e.g. Description) are not displayed or interpreted.
-            if fields.is_empty() {
-                return Err("orphan continuation");
-            }
-        } else {
-            let (key, val) = line.split_once(':').ok_or("invalid control field")?;
-            if matches!(
-                key,
-                "Package"
-                    | "Status"
-                    | "Architecture"
-                    | "Version"
-                    | "Installed-Size"
-                    | "Essential"
-                    | "Protected"
-                    | "Priority"
-            ) && fields.insert(key, val.trim()).is_some()
-            {
-                return Err("duplicate identity or safety field");
-            }
-            // Track other headers only to allow their continuation lines.
-            if !fields.contains_key(key) {
-                fields.insert(key, val.trim());
-            }
-        }
-    }
-    Ok(packages.into_values().collect())
+    gc_package_inventory::dpkg::parse_status(input)
+        .map(|rows| rows.into_iter().map(Package::from).collect())
+}
+
+pub(crate) fn inventory_state() -> Result<Vec<Package>, State> {
+    observe_dpkg().map(|rows| rows.into_iter().map(Package::from).collect())
 }
 
 pub fn inventory() -> Result<Vec<Package>, String> {
-    let f = File::open("/var/lib/dpkg/status")
-        .map_err(|e| format!("dpkg inventory unavailable: {e}"))?;
-    let mut bytes = Vec::new();
-    f.take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("dpkg inventory exceeds limit".into());
-    }
-    let input = std::str::from_utf8(&bytes).map_err(|_| "invalid UTF-8 inventory")?;
-    parse_status(input).map_err(str::to_owned)
+    inventory_state().map_err(|state| format!("dpkg inventory {}", state.text()))
 }
 
 pub fn resolve<'a>(items: &'a [Package], id: &str) -> Result<&'a Package, &'static str> {
