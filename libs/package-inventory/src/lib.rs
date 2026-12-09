@@ -3,6 +3,8 @@
 //! No transaction authorization or distribution qualification is provided by this crate.
 #![forbid(unsafe_code)]
 
+pub mod dpkg;
+
 #[cfg(all(target_os = "linux", feature = "local-collect"))]
 pub mod collector;
 use std::collections::BTreeSet;
