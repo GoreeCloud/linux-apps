@@ -79,7 +79,7 @@ def stage(args):
     inputs[FILES[2]] = icon
     # Unique staging only, never replace any existing release or activate.
     bundle = Path(tempfile.mkdtemp(prefix=args.source_commit[:12]+"-", dir=root))
-    desktop = "[Desktop Entry]\nType=Application\nName=GoreeCloud System Manager (Development Preview)\nComment=Private staged development candidate; do not install\nExec="+str(bundle / FILES[0])+"\nIcon="+str(bundle / FILES[2])+"\nTerminal=false\nCategories=System;Monitor;\n"
+    desktop = "[Desktop Entry]\nType=Application\nName=System Manager (Development Preview)\nComment=Private staged development candidate; do not install\nExec="+str(bundle / FILES[0])+"\nIcon="+str(bundle / FILES[2])+"\nTerminal=false\nCategories=System;Monitor;\n"
     inputs["com.goreecloud.systemmanager.desktop"] = desktop.encode()
     m = {"format":1, "status":"preview-only-not-installable", "source_commit":args.source_commit,
          "source_tree":args.source_tree, "brand_candidate_commit":args.brand_commit,

@@ -10,7 +10,7 @@ ApplicationWindow {
     minimumWidth: 720
     minimumHeight: 480
     visible: true
-    title: "GoreeCloud System Manager"
+    title: "System Manager"
     // Candidate GC UI semantic + neutral values from reviewed gc.tokens.json.
     property bool darkMode: false
     readonly property color canvas: darkMode ? "#121212" : "#F7F7F7"
