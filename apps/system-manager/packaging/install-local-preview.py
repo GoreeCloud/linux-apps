@@ -116,7 +116,7 @@ def current(root):
     return name
 
 def desktop_bytes(root):
-    return ("[Desktop Entry]\nType=Application\nName=GoreeCloud System Manager (Development Preview)\n"
+    return ("[Desktop Entry]\nType=Application\nName=System Manager (Development Preview)\n"
             "Comment=Local read-only system observation\nExec="+str(root/"current"/FILES[0])+
             "\nIcon="+str(root/"current"/FILES[2])+"\nTerminal=false\nCategories=System;Monitor;\n").encode()
 
