@@ -247,8 +247,7 @@ private:
 int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);
     if(::geteuid()==0) return 2;
-    app.setApplicationName("GoreeCloud System Manager"); // Names the settings folder. People see the display name.
-    app.setApplicationDisplayName("System Manager");
+    app.setApplicationName("GoreeCloud System Manager");
     app.setOrganizationName("GoreeCloud");
     app.setDesktopFileName("com.goreecloud.systemmanager");
     QFile iconSource(":/brand/pulse-frame.svg");
