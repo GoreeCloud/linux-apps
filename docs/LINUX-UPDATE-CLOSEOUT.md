@@ -25,3 +25,14 @@ The owner-local System Manager `apps/system-manager/packaging/install-local-prev
 Run this installer from a reviewed repository checkout or a recovery bundle that preserves the reviewed repository-relative paths for both packaging helpers and `tools/linux_install_evidence.py`. Do not substitute a standalone legacy installer for the new check. Existing retained historical recovery archives retain their original installer behavior; do not rewrite immutable artifacts. Future recovery bundles must include the exact verifier with its provenance and test the resulting restore layout.
 
 The gate itself has no automatic download, sudo, network access, production cutover or unattended scheduler. Uninstaller installer integration and other package formats remain separate acceptance tasks. Extend only after reviewing each product's actual installer and package layout.
+
+### Recovery support export
+
+From an already reviewed local Git checkout, as the unprivileged installation owner:
+
+```sh
+python3 -B tools/export_system_manager_recovery_support.py --repo ABSOLUTE_REVIEWED_CHECKOUT --commit FULL_REVIEWED_COMMIT --output ABSOLUTE_NEW_PRIVATE_SUPPORT_DIRECTORY
+python3 -B -m unittest discover -s tools -p test_system_manager_recovery_support.py -v
+```
+
+The output parent must be an existing canonical owner-only directory. The output must not exist. The exporter reads only the five allowlisted regular Git blobs from the pinned commit, not dirty worktree content. It preserves the required relative helper layout and emits a receipt with Git blob IDs, lengths and SHA-256 hashes. Store the support tree alongside the separately verified recovery payload and independently retain the receipt digest and reviewed source commit. Inspect the extracted files against those independent records before executing any recovery helper. The export is not an installable application artifact, signature, runtime acceptance result or complete backup. An interrupted export without a final receipt is incomplete; do not use it. Historical artifacts remain unchanged.
