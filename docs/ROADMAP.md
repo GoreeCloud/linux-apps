@@ -19,3 +19,5 @@ Noteflow label navigation/management increment: hierarchical browsing and guarde
 Noteflow FlowCapture increment: compact recovery-first text/checklist capture and explicit clipboard text entry implemented as local candidate. Next native global shortcut/portal integration, FlowStick, local reminders, premium interface refinement and release qualification; desktop entry remains source-only.
 
 Noteflow native activation increment: private per-data-directory singleton routing and safe capture activation implemented as candidate. Next qualify native global shortcut/portal behavior, FlowStick, reminders, premium interface refinement and remaining release gates. Source launch commands can be explicitly bound by the desktop environment; no settings changed.
+
+Noteflow FlowStick first increment: session-only detachable read-only preview and safe return to the existing editor. Next persistent multi-window geometry and lifecycle, local reminders, visual and accessibility qualification; no background service or release claim.
